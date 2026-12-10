@@ -23,7 +23,7 @@ class ExperienceFlowTest {
     @After fun close(){store.close()}
     @Test fun monthlyCalendarCreatesTheMeetingWithTheChosenDateAndStartTime() {
         val day=LocalDate.now().let{if(Solar.parts(it).day>1) it.minusDays(1) else it.plusDays(1)}.toEpochDay()
-        compose.setContent{PeygirApp(calendarClock={java.time.LocalDate.now().atTime(7,30)})}
+        compose.setContent{PeygirApp(initialSection=2,calendarClock={LocalDate.now().atTime(7,30)})}
         compose.waitUntil(15000){compose.onAllNodesWithTag("meeting_calendar").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithTag("meeting_mode_MONTH").performClick()
         compose.onNodeWithTag("meeting_day_$day").performClick()
@@ -38,7 +38,7 @@ class ExperienceFlowTest {
         assertEquals(day,saved.date);assertEquals(870,saved.start);assertEquals(930,saved.end)
     }
     @Test fun slotDraftPrefillsTimesAndDiscardDoesNotCarryFieldsIntoTheNextBlankForm() {
-        compose.setContent{PeygirApp(calendarClock={java.time.LocalDate.now().atTime(7,30)})}
+        compose.setContent{PeygirApp(initialSection=2,calendarClock={LocalDate.now().atTime(7,30)})}
         compose.waitUntil(15000){compose.onAllNodesWithTag("meeting_calendar").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithTag("meeting_mode_DAY").performClick()
         val y=126f*compose.activity.resources.displayMetrics.density
@@ -48,24 +48,28 @@ class ExperienceFlowTest {
         compose.onNodeWithTag("meeting_end_time").assertTextContains("پایان: ۱۰:۱۵")
         compose.onNodeWithText("عنوان جلسه *").performTextInput("پیش‌نویس موقت")
         compose.onNodeWithContentDescription("بستن").performClick()
-        compose.onNodeWithContentDescription("جلسهٔ تازه").performClick()
+        compose.onNodeWithTag("meeting_new").performClick()
         compose.onNodeWithTag("meeting_start_time").assertTextContains("ساعت شروع")
         compose.onNodeWithTag("meeting_end_time").assertTextContains("ساعت پایان")
         compose.onNodeWithText("پیش‌نویس موقت").assertDoesNotExist()
         compose.runOnIdle{assertTrue(store.snapshot().meetings.isEmpty())}
     }
-    @Test fun homeStartsAtMeetingsThenSwipesThroughFollowupTasksAndReviewWithoutAGlobalAddButton() {
-        compose.setContent{PeygirApp(calendarClock={java.time.LocalDate.now().atTime(7,30)})}
-        compose.waitUntil(15000){compose.onAllNodesWithTag("meeting_calendar").fetchSemanticsNodes().isNotEmpty()}
+    @Test fun homeStartsAtTodayAndSwipesThroughMeetingsTasksAndFollowup() {
+        store.saveMeeting(Meeting(title="جلسهٔ بعدی آزمایشی",start=600,end=660))
+        store.saveTask(Resolution(title="مصوبهٔ نیازمند اقدام",owner="احمدی",due=LocalDate.now().toEpochDay()),emptyList())
+        compose.setContent{PeygirApp(calendarClock={LocalDate.now().atTime(7,30)})}
+        compose.waitUntil(15000){compose.onAllNodesWithTag("today_screen").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithText("جلسهٔ بعدی آزمایشی",substring=true).assertIsDisplayed()
+        compose.onNodeWithText("مصوبهٔ نیازمند اقدام").assertExists()
+        compose.onNodeWithText("مصوبهٔ جدید").performClick()
+        compose.onNodeWithText("عنوان مصوبه *").assertExists()
+        compose.onNodeWithContentDescription("بستن").performClick()
+        compose.onNodeWithTag("section_swipe_3").performTouchInput{swipeRight()}
         compose.onNodeWithTag("section_2").assertIsDisplayed()
-        compose.onNodeWithText("ثبت مصوبه",substring=false).assertDoesNotExist()
         compose.onNodeWithTag("section_swipe_2").performTouchInput{swipeRight()}
-        compose.onNodeWithTag("section_0").assertIsDisplayed()
-        compose.onNodeWithTag("section_swipe_0").performTouchInput{swipeRight()}
         compose.onNodeWithTag("section_1").assertIsDisplayed()
         compose.onNodeWithTag("section_swipe_1").performTouchInput{swipeRight()}
-        compose.onNodeWithTag("section_3").assertIsDisplayed()
-        compose.onNodeWithText("ثبت مصوبه",substring=false).assertDoesNotExist()
+        compose.onNodeWithTag("section_0").assertIsDisplayed()
     }
     @Test fun reviewShowsOnlyResolutionsAndTasksHaveCompactDropdownAndModalSearch() {
         val c=RuntimeEnvironment.getApplication();val day=LocalDate.now().toEpochDay()
@@ -73,8 +77,9 @@ class ExperienceFlowTest {
         store.saveTask(Resolution(title="مصوبهٔ امروز",owner="احمدی",due=day),emptyList())
         store.saveTask(Resolution(title="مصوبهٔ تمام‌شده",owner="رضایی",due=day,status=Status.DONE),emptyList())
         compose.setContent{PeygirApp(calendarClock={java.time.LocalDate.now().atTime(7,30)})}
-        compose.waitUntil(15000){compose.onAllNodesWithTag("meeting_calendar").fetchSemanticsNodes().isNotEmpty()}
-        compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        compose.waitUntil(15000){compose.onAllNodesWithTag("today_screen").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithTag("today_screen").performScrollToNode(hasText("مرور سررسیدهای روزانه"))
+        compose.onNodeWithText("مرور سررسیدهای روزانه").performClick()
         compose.onNodeWithText("مصوبهٔ امروز").assertIsDisplayed()
         compose.onNodeWithText("جلسهٔ مخفی در مرور").assertDoesNotExist()
         compose.onNode(hasText("مصوبات",substring=false) and hasClickAction()).performClick()

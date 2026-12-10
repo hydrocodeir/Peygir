@@ -6,9 +6,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import org.json.JSONObject
 
-/** Phone-local choices. Missing keys reproduce the existing app exactly. */
+/** Phone-local choices. */
 data class UserOptions(
-    val launch: String="meetings",val calendar: String="DAY",val focus: String="now",val workStart: Int=540,
+    val launch: String="review",val calendar: String="DAY",val focus: String="now",val workStart: Int=540,
     val duration: Int=60,val meetingLead: Int=-1,val updates: String="all",val cards: String="compact",val font: String="system",
     val progressEnabled: Boolean=true,val progressPercent: Int=50,val taskReminders: Boolean=true
 ) {
@@ -23,7 +23,7 @@ data class UserOptions(
         .putInt("meeting_duration",duration).putInt("meeting_lead",meetingLead).putString("push_updates",updates).putString("card_details",cards).putString("text_size",font)
         .putBoolean("progress_enabled",progressEnabled).putInt("progress_percent",progressPercent).putBoolean("task_reminders",taskReminders)
     companion object {
-        val launches=linkedMapOf("meetings" to "جلسات","followup" to "پیگیری","tasks" to "مصوبات","review" to "مرور","last" to "آخرین بخش بازشده")
+        val launches=linkedMapOf("review" to "امروز","meetings" to "جلسات","tasks" to "مصوبات","followup" to "پیگیری","last" to "آخرین بخش بازشده")
         val calendars=linkedMapOf("DAY" to "روزانه","WEEK" to "هفتگی","MONTH" to "ماهانه")
         val focuses=linkedMapOf("now" to "ساعت فعلی","work" to "شروع ساعت کاری")
         val durations=listOf(15,30,45,60,90,120)
@@ -34,7 +34,7 @@ data class UserOptions(
         fun read(context: Context): UserOptions {
             val p=context.getSharedPreferences("settings",0)
             return UserOptions(
-                p.getString("start_page",null).takeIf{it in launches} ?: "meetings",
+                p.getString("start_page",null).takeIf{it in launches} ?: "review",
                 p.getString("calendar_mode",null).takeIf{it in calendars} ?: "DAY",
                 p.getString("calendar_focus",null).takeIf{it in focuses} ?: "now",p.getInt("work_start",540).coerceIn(0,1439),
                 p.getInt("meeting_duration",60).takeIf{it in durations} ?: 60,p.getInt("meeting_lead",-1).takeIf{it in leads} ?: -1,
@@ -49,7 +49,7 @@ data class UserOptions(
             listOf("workStart","duration","meetingLead","progressPercent").filter{p.has(it)}.forEach{key->
                 val n=p.get(key);require(n is Number && n.toDouble().isFinite() && n.toDouble()==n.toInt().toDouble()) {"قالب زمان در تنظیمات پشتیبان معتبر نیست."}
             }
-            val v=UserOptions(p.optString("launch","meetings"),p.optString("calendar","DAY"),p.optString("focus","now"),p.optInt("workStart",540),
+            val v=UserOptions(p.optString("launch","review"),p.optString("calendar","DAY"),p.optString("focus","now"),p.optInt("workStart",540),
                 p.optInt("duration",60),p.optInt("meetingLead",-1),p.optString("updates","all"),p.optString("cards","compact"),p.optString("font","system"),
                 p.optBoolean("progressEnabled",true),p.optInt("progressPercent",50),p.optBoolean("taskReminders",true))
             require(v.launch in launches && v.calendar in calendars && v.focus in focuses && v.workStart in 0..1439 && v.duration in durations && v.meetingLead in leads && v.updates in updateModes && v.cards in cardModes && v.font in fonts && v.progressPercent in 1..99) {"تنظیمات راحتی استفاده در پشتیبان معتبر نیست."}

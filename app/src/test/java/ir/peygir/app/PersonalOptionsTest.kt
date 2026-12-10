@@ -37,14 +37,16 @@ class PersonalOptionsTest {
     @After fun cleanup(){store.close();c.getSharedPreferences("settings",0).edit().clear().commit()}
     private fun options(v: UserOptions) {v.save(c.getSharedPreferences("settings",0).edit()).commit()}
     private fun displayed(tag: String) {compose.waitUntil(5000){runCatching{compose.onNodeWithTag(tag).assertIsDisplayed()}.isSuccess}}
-    @Test fun missingPreferencesExactlyPreservePreviousDefaults() {
+    @Test fun missingPreferencesOpenTodayAndKeepCalendarDefaults() {
         val v=UserOptions.read(c)
-        assertEquals(UserOptions(),v);assertEquals(2,v.launchSection(0));assertEquals("DAY",v.calendar)
+        assertEquals(UserOptions(),v);assertEquals(3,v.launchSection(0));assertEquals("DAY",v.calendar)
         assertEquals(MeetingTimeline.initialHour(985),v.focusHour(985),0f)
         assertEquals(60,v.duration);assertEquals(-1,v.meetingLead);assertEquals("all",v.updates);assertEquals("compact",v.cards)
         assertEquals(1.6f,v.fontScale(1.6f),0f)
         compose.setContent{PeygirApp(calendarClock={LocalDate.now().atTime(16,30)})}
-        displayed("section_2");compose.onNodeWithTag("meeting_mode_DAY").assertIsSelected()
+        displayed("section_3")
+        compose.onNodeWithTag("main_tab_2").performClick()
+        compose.onNodeWithTag("meeting_mode_DAY").assertIsSelected()
     }
     @Test fun preferredLandingAndLastSectionPersistButExplicitNavigationWins() {
         options(UserOptions(launch="last"));c.getSharedPreferences("settings",0).edit().putInt("last_section",0).commit()
@@ -121,7 +123,7 @@ class PersonalOptionsTest {
         val pending=shared.prepare().map{it.operation.toString()};val snapshot=old.snapshot()
         old.writableDatabase.execSQL("DROP TABLE meeting_alerts");old.writableDatabase.version=7;old.close()
         val upgraded=Store(c,name)
-        try {assertEquals(10,upgraded.readableDatabase.version);assertEquals(snapshot,upgraded.snapshot());assertEquals(pending,SharedStore(upgraded).prepare().map{it.operation.toString()})}
+        try {assertEquals(11,upgraded.readableDatabase.version);assertEquals(snapshot,upgraded.snapshot());assertEquals(pending,SharedStore(upgraded).prepare().map{it.operation.toString()})}
         finally {upgraded.close();c.deleteDatabase(name)}
     }
 }

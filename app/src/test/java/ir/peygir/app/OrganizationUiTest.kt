@@ -87,7 +87,7 @@ class OrganizationUiTest {
         compose.onNodeWithTag("meeting_week_day_$thursday").performClick()
         compose.onNodeWithTag("meeting_mode_WEEK").assertIsSelected()
         compose.onNodeWithTag("meeting_day_page_$thursday").assertIsDisplayed()
-        compose.onNodeWithContentDescription("جلسهٔ تازه").performClick()
+        compose.onNodeWithTag("meeting_new").performClick()
         compose.runOnIdle{assertEquals(thursday,added)}
     }
     @Test fun monthlySelectionDailySwipesAndModeChangesKeepOneSelectedDate() {

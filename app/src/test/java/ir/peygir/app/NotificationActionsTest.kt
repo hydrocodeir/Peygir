@@ -35,8 +35,10 @@ class NotificationActionsTest {
     private fun action(notification: Notification, label: String): Intent=shadowOf(notification.actions.single{it.title.toString()==label}.actionIntent).savedIntent
     @Test fun postedActionsHaveExplicitImmutableDistinctPendingIntents() {
         val (id,n)=post()
-        assertEquals(2,n.actions.size)
-        val done=action(n,"انجام شد");val later=action(n,"یک ساعت دیگر یادآوری کن")
+        assertEquals(3,n.actions.size)
+        val report=action(n,"ثبت گزارش")
+        assertEquals(id,report.getLongExtra("task_id",0));assertTrue(report.getBooleanExtra("report_task",false))
+        val done=action(n,"انجام شد");val later=action(n,"یک ساعت دیگر")
         assertEquals(ReminderActionReceiver::class.java.name,done.component!!.className)
         assertEquals(id,done.getLongExtra("task_id",0));assertNotEquals(done.data,later.data)
         assertNotEquals(done.action,later.action);assertTrue(done.getStringExtra("token")!!.isNotBlank())
@@ -46,7 +48,7 @@ class NotificationActionsTest {
         val (id,n)=post();val task=store.snapshot().tasks.single()
         val laterAt=System.currentTimeMillis()+7_200_000
         store.saveTask(task,store.snapshot().reminders.map{it.at}+laterAt)
-        val intent=action(n,"یک ساعت دیگر یادآوری کن");val before=System.currentTimeMillis()
+        val intent=action(n,"یک ساعت دیگر");val before=System.currentTimeMillis()
         assertTrue(Reminders.handleAction(context,intent))
         val data=store.snapshot();assertEquals(task,data.tasks.single());assertTrue(data.history.isEmpty())
         val new=data.reminders.single{!it.delivered && it.at!=laterAt}
@@ -100,7 +102,7 @@ class NotificationActionsTest {
         manager.notify(id.toInt(),androidx.core.app.NotificationCompat.Builder(context,"follow_up").setSmallIcon(R.drawable.ic_notification).setContentTitle("اعلان نسخهٔ قبلی").build())
         Reminders.process(context)
         val updated=shadowOf(manager).getNotification(id.toInt())!!
-        assertEquals(2,updated.actions.size);assertEquals(before,store.snapshot())
+        assertEquals(3,updated.actions.size);assertEquals(before,store.snapshot())
         assertTrue(Reminders.handleAction(context,action(updated,"انجام شد")))
     }
 }

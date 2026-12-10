@@ -2472,3 +2472,154 @@ details > div {
     animation: none !important;
   }
 }
+
+.today-agenda {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.today-agenda > section {
+  background: var(--surface);
+}
+
+.today-agenda > section:last-child {
+  grid-column: 1 / -1;
+}
+
+.today-agenda > section:nth-child(2):last-child {
+  grid-column: 2;
+}
+
+.agenda-panel .empty {
+  padding: 14px;
+}
+
+.today-agenda .meeting-body > :is(.meeting-date ~ *, .meeting-counts),
+.today-agenda .meeting-card .card-actions {
+  display: none;
+}
+
+.today-agenda .task-card .task-body :is(.card-excerpt, .linked-meeting, .latest-note, .deadline-meter) {
+  display: none;
+}
+
+#daily-review {
+  margin-top: 16px;
+}
+
+.editor-form > .editor-options,
+.editor-form > .linked-meeting {
+  grid-column: 1 / -1;
+}
+
+.editor-options > summary::before {
+  content: "＋";
+}
+
+.editor-options[open] > summary::before {
+  content: "−";
+}
+
+.editor-options > div {
+  padding: 8px 0 16px;
+}
+
+.company-heading {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  max-width: 58%;
+}
+
+.company-heading .company-button {
+  max-width: 100%;
+  min-height: 44px;
+}
+
+.sync-status-button {
+  min-height: 44px;
+  padding-block: 4px;
+}
+
+#sync-overview-status {
+  padding: 12px;
+  border: 1px solid var(--outline);
+  border-radius: 12px;
+}
+
+#task-extra-filters {
+  margin-top: 8px;
+}
+
+.filter-chips .filter-chip {
+  min-height: 44px;
+}
+
+@media (max-width: 1023px) {
+  #main[data-tab="tasks"] .workspace-stats,
+  #main[data-tab="meetings"] .workspace-stats {
+    display: none;
+  }
+
+  .calendar-layout[data-mode="day"] > .agenda-panel {
+    order: -1;
+  }
+
+  .calendar-layout[data-mode="day"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .calendar-layout[data-mode="day"] .agenda-panel .meeting-body > :is(.meeting-date, .meeting-date ~ *) {
+    display: none;
+  }
+
+  #main[data-tab="tasks"] .eyebrow,
+  #main[data-tab="tasks"] .page-heading p,
+  #main[data-tab="meetings"] .eyebrow,
+  #main[data-tab="meetings"] .page-heading p,
+  #main[data-tab="today"] .eyebrow {
+    display: none;
+  }
+
+  #main[data-tab="tasks"] .today-stamp,
+  #main[data-tab="meetings"] .today-stamp {
+    padding-top: 0;
+  }
+
+  .task-card .task-body :is(.card-excerpt, .linked-meeting, .latest-note, .deadline-meter) {
+    display: none;
+  }
+
+  .task-card .card-actions:has(.task-state, .tonal) > .quiet {
+    display: none;
+  }
+}
+
+@media (max-width: 759px) {
+  .today-agenda {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .today-agenda > section,
+  .today-agenda > section:nth-child(2):last-child {
+    grid-column: 1;
+  }
+
+  .today-agenda > section {
+    padding: 14px;
+  }
+
+  .filter-chips {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.7fr);
+  }
+
+  .filter-chips .filter-chip {
+    justify-content: center;
+    white-space: normal;
+    padding-inline: 4px;
+  }
+}

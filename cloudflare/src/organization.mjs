@@ -27,6 +27,10 @@ function validate(op) {
     for(const k of ['start','end','location','attendees','guests','repeat','until','series']) delete core[k];
   } else if(op.kind==='task') {
     requireValue(p.created===undefined || integer(p.created));validateExtension(p.extension);delete core.created;delete core.extension;
+    requireValue(p.reviewNote==null || text(p.reviewNote,960,true),'متن گزارش یا دلیل بازگشت معتبر نیست.');
+    delete core.reviewNote;
+    requireValue(p.reviewNoteAuditQueued===undefined || typeof p.reviewNoteAuditQueued==='boolean');
+    delete core.reviewNoteAuditQueued;
     requireValue(ref(p.assignee) && integer(p.submitted) && integer(p.approved) && ref(p.approvedBy));
     for(const k of ['assignee','submitted','approved','approvedBy']) delete core[k];
     if(core.status==='REVIEW') core.status='ACTIVE';
@@ -89,7 +93,7 @@ async function mutate(env,user,op) {
     requireValue(!op.deleted,'معاون اجازهٔ حذف ندارد.');
     if(op.kind==='task') {
       const old=(await projected(env,user,previous)).payload;
-      for(const key of Object.keys(old)) if(!['status','reminders','extension'].includes(key)) requireValue(same(old[key],p[key]),'فقط وضعیت و زمان یادآوری مصوبهٔ خودتان قابل تغییر است.');
+      for(const key of Object.keys(old)) if(!['status','reminders','extension','reviewNote'].includes(key)) requireValue(same(old[key],p[key]),'فقط وضعیت، گزارش و زمان یادآوری مصوبهٔ خودتان قابل تغییر است.');
       requireValue(['WAITING','ACTIVE','REVIEW'].includes(p.status) && old.status!=='DONE','تأیید نهایی فقط با رئیس است.');
       p.meeting=previous.payload.meeting;
     } else if(op.kind==='followup') {
@@ -115,18 +119,38 @@ async function mutate(env,user,op) {
     }
   }
   const now=Date.now();
+  let reviewHistory=null;
+  let reviewEvent=null;
   if(op.kind==='task') {
     const old=normalize('task',previous?.payload||{});
+    const reviewNoteAuditQueued=p.reviewNoteAuditQueued===true;
+    delete p.reviewNoteAuditQueued;
     if(!p.created) p.created=previous?.changed || now;
     requireValue(p.created<=now+60000,'زمان ثبت مصوبه معتبر نیست.');
     if(!op.deleted) transitionExtension(old,p,user,now);
     if(p.assignee!==old.assignee && old.extension?.status==='PENDING') p.extension=null;
     if(p.assignee && p.status==='DONE' && old.status!=='DONE') requireValue(user.role==='manager' && old.status==='REVIEW','انجام مصوبهٔ واگذارشده باید ابتدا گزارش و سپس توسط رئیس تأیید شود.');
+    if(old.status==='REVIEW' && p.status==='DONE') requireValue(user.role==='manager','تأیید نهایی فقط با رئیس است.');
     if(user.role!=='manager' && p.assignee) requireValue(p.status!=='DONE' || old.status==='DONE','تأیید نهایی فقط با رئیس است.');
     p.submitted=p.status==='REVIEW'?(old.status==='REVIEW'?old.submitted:now):old.submitted||0;
     p.approved=p.status==='DONE'?(old.status==='DONE'?old.approved:now):0;
     p.approvedBy=p.status==='DONE'?(old.status==='DONE'?old.approvedBy:user.id):null;
     if(p.assignee!==old.assignee) {requireValue(['WAITING','ACTIVE'].includes(p.status),'برای تغییر مسئول، وضعیت را در انتظار یا در حال انجام بگذارید.');p.submitted=0;p.approved=0;p.approvedBy=null;}
+    const submitted=old.status!=='REVIEW' && p.status==='REVIEW';
+    const returned=old.status==='REVIEW' && p.status==='ACTIVE' && user.role==='manager' && p.assignee===old.assignee;
+    const approved=old.status==='REVIEW' && p.status==='DONE';
+    const note=p.reviewNote?.trim();
+    delete p.reviewNote;
+    if(!op.deleted && (submitted || returned)) {
+      reviewEvent=submitted?'review':'reviewReturned';
+      if(note) {
+        p.reviewNote=note;
+        if(!reviewNoteAuditQueued) reviewHistory=(submitted?'گزارش انجام: ':'دلیل بازگشت: ')+note;
+      }
+    } else if(!op.deleted && p.assignee===old.assignee && (approved || p.status===old.status) && old.reviewNote) {
+      p.reviewNote=old.reviewNote;
+    }
+    if(!op.deleted && approved) reviewEvent='reviewApproved';
   }
   const next=op.baseRevision+1;
   const result={opId:op.id,ok:true,record:{id:op.recordId,kind:op.kind,revision:next,payload:p,deleted:op.deleted,actor:user.name,changed:now}};
@@ -142,6 +166,13 @@ async function mutate(env,user,op) {
     env.DB.prepare('INSERT OR IGNORE INTO operations(workspace,id,fingerprint,response,user_id) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM records WHERE workspace=? AND id=? AND operation=?)').bind(user.workspace,op.id,fingerprint,JSON.stringify(result),user.id,user.workspace,op.recordId,op.id),
   ];
   const committed="EXISTS(SELECT 1 FROM records WHERE workspace=? AND id=? AND operation=?)";
+  if(reviewHistory) {
+    const noteId=crypto.randomUUID();
+    statements.push(env.DB.prepare(`INSERT INTO records(workspace,id,kind,revision,payload,deleted,actor,changed,operation)
+      SELECT ?,?,'followup',1,?,0,?,?,? WHERE ${committed}`).bind(
+      user.workspace,noteId,JSON.stringify({task:op.recordId,text:reviewHistory,created:now}),
+      user.name,now,op.id+'-review-note',user.workspace,op.recordId,op.id));
+  }
   if(op.deleted && op.kind==='task') statements.push(env.DB.prepare(`UPDATE records SET revision=revision+1,deleted=1,actor=?,changed=?,operation=? WHERE workspace=? AND kind IN ('followup','history') AND deleted=0 AND json_extract(payload,'$.task')=? AND ${committed}`).bind(user.name,now,op.id+'-cascade',user.workspace,op.recordId,user.workspace,op.recordId,op.id));
   if(op.deleted && op.kind==='meeting') statements.push(env.DB.prepare(`UPDATE records SET revision=revision+1,payload=json_set(payload,'$.meeting',NULL),actor=?,changed=?,operation=? WHERE workspace=? AND kind='task' AND deleted=0 AND json_extract(payload,'$.meeting')=? AND ${committed}`).bind(user.name,now,op.id+'-detach',user.workspace,op.recordId,user.workspace,op.recordId,op.id));
   if(env.CONTACTS_ENABLED && admin(user) && !op.deleted) {
@@ -158,7 +189,7 @@ async function mutate(env,user,op) {
   recipients.delete(user.id);
   for(const recipient of recipients) {
     const extensionChanged=op.kind==='task' && !same(previous?.payload.extension ?? null,p.extension ?? null);
-    const kind=extensionChanged && p.extension?.status==='PENDING'?'extensionRequest':extensionChanged && ['APPROVED','REJECTED'].includes(p.extension?.status)?'extensionDecision':!op.deleted && op.kind==='meeting' && p.attendees.includes(recipient) && !normalize('meeting',previous?.payload||{}).attendees.includes(recipient)?'invitation':!op.deleted && op.kind==='task' && p.assignee===recipient && p.assignee!==normalize('task',previous?.payload||{}).assignee?'assignment':op.kind==='meeting'?'meeting':p.status==='REVIEW'?'review':'task';
+    const kind=reviewEvent ?? (extensionChanged && p.extension?.status==='PENDING'?'extensionRequest':extensionChanged && ['APPROVED','REJECTED'].includes(p.extension?.status)?'extensionDecision':!op.deleted && op.kind==='meeting' && p.attendees.includes(recipient) && !normalize('meeting',previous?.payload||{}).attendees.includes(recipient)?'invitation':!op.deleted && op.kind==='task' && p.assignee===recipient && p.assignee!==normalize('task',previous?.payload||{}).assignee?'assignment':op.kind==='meeting'?'meeting':'task');
     statements.push(env.DB.prepare(`INSERT OR IGNORE INTO push_outbox(id,workspace,user_id,record_id,kind,created) SELECT ?,?,?,?,?,? WHERE ${committed}`).bind(op.id+'|'+recipient,user.workspace,recipient,op.kind==='followup'||op.kind==='history'?p.task:op.recordId,kind,now,user.workspace,op.recordId,op.id));
     if(env.WEB_PUSH_ENABLED) statements.push(env.DB.prepare(`INSERT OR IGNORE INTO web_push_outbox(id,workspace,user_id,record_id,kind,created) SELECT ?,?,?,?,?,? WHERE ${committed}`).bind(op.id+'|'+recipient,user.workspace,recipient,op.kind==='followup'||op.kind==='history'?p.task:op.recordId,kind,now,user.workspace,op.recordId,op.id));
   }

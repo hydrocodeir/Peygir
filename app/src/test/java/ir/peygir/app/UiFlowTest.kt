@@ -36,12 +36,18 @@ class UiFlowTest {
         try {compose.waitUntil(15000) {compose.onAllNodesWithText("برای پیگیری").fetchSemanticsNodes().isNotEmpty()}}
         catch(e: Exception) {println(compose.onRoot(useUnmergedTree=true).printToString());throw e}
     }
+    private fun openToday() {compose.onNodeWithTag("main_tab_3").performClick()}
+    private fun openDailyReview() {
+        openToday()
+        compose.onNodeWithTag("today_screen").performScrollToNode(hasText("مرور سررسیدهای روزانه"))
+        compose.onNodeWithText("مرور سررسیدهای روزانه").performClick()
+    }
     @Test fun startsPersianRtlWithEmptyDashboardAndNavigation() {
         start()
         assertEquals(LayoutDirection.Rtl,compose.onNodeWithText("برای پیگیری").fetchSemanticsNode().layoutInfo.layoutDirection)
         compose.onNode(hasText("جلسات",substring=false) and hasClickAction()).performClick()
         compose.onNodeWithTag("meeting_calendar").assertIsDisplayed()
-        compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        openDailyReview()
         compose.onNodeWithTag("daily_pager").assertIsDisplayed()
         compose.onNodeWithText("مخزن",useUnmergedTree=true).assertDoesNotExist()
     }
@@ -53,23 +59,20 @@ class UiFlowTest {
         compose.onNodeWithTag("section_2").assertIsDisplayed()
         compose.onNodeWithTag("meeting_day_page_${today+7}").assertIsDisplayed()
         compose.onNodeWithTag("section_swipe_2").performTouchInput {swipeRight()}
-        compose.onNodeWithTag("section_0").assertIsDisplayed()
-        compose.onNodeWithTag("section_swipe_0").performTouchInput {swipeRight()}
         compose.onNodeWithTag("section_1").assertIsDisplayed()
         compose.onNodeWithTag("section_swipe_1").performTouchInput {swipeRight()}
-        compose.onNodeWithTag("section_3").assertIsDisplayed()
+        compose.onNodeWithTag("section_0").assertIsDisplayed()
+        openDailyReview()
         compose.onNodeWithTag("daily_pager").performTouchInput {swipeRight()}
         compose.onNodeWithTag("review_day_${today+1}").assertIsDisplayed()
-        compose.onNodeWithTag("section_swipe_3").performTouchInput {swipeRight()}
-        compose.onNodeWithTag("section_3").assertIsDisplayed()
         compose.onNodeWithTag("section_swipe_3").performTouchInput {swipeLeft()}
-        compose.onNodeWithTag("section_1").assertIsDisplayed()
+        compose.onNodeWithTag("section_3").assertIsDisplayed()
         compose.onNode(hasText("جلسات",substring=false) and hasClickAction()).performClick()
         compose.onNodeWithTag("meeting_week_day_${today+7}").assertIsSelected()
         compose.onNodeWithTag("meeting_mode_DAY").performClick()
         compose.onNodeWithTag("meeting_days_pager").performTouchInput {swipeLeft()}
         compose.onNodeWithTag("meeting_day_page_${today+6}").assertIsDisplayed()
-        compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        openToday()
         compose.onNodeWithTag("review_day_${today+1}").assertIsDisplayed()
     }
     @Test fun searchSurvivesSectionAndSettingsNavigationAndCanBeCleared() {
@@ -81,7 +84,7 @@ class UiFlowTest {
         compose.onNode(hasText("قرارداد خرید") and hasAnyAncestor(hasTestTag("task_search_modal"))).assertIsDisplayed()
         compose.onNode(hasText("گزارش فروش") and hasAnyAncestor(hasTestTag("task_search_modal"))).assertDoesNotExist()
         compose.onNodeWithContentDescription("بستن جست‌وجوی مصوبات").performClick()
-        compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        openToday()
         compose.onNodeWithContentDescription("تنظیمات").performClick()
         compose.onNodeWithContentDescription("بازگشت").performClick()
         compose.onNode(hasText("مصوبات",substring=false) and hasClickAction()).performClick()
@@ -143,7 +146,7 @@ class UiFlowTest {
     @Test fun createsMeetingAndPersistsNotes() {
         start()
         compose.onNode(hasText("جلسات",substring=false) and hasClickAction()).performClick()
-        compose.onNodeWithContentDescription("جلسهٔ تازه").performClick()
+        compose.onNodeWithTag("meeting_new").performClick()
         compose.onNodeWithText("عنوان جلسه *").performTextInput("شورای راهبری")
         compose.onNodeWithTag("meeting_start_time").performScrollTo().performClick()
         compose.runOnIdle {val dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.TimePickerDialog;dialog.updateTime(9,0);dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()}
@@ -267,27 +270,27 @@ class UiFlowTest {
     @Test fun dailyReviewTurnsPagesAndCreatesForSelectedDay() {
         val tomorrow=LocalDate.now().plusDays(1).toEpochDay()
         store.saveTask(Resolution(title="کار فردا",owner="احمدی",due=tomorrow),emptyList())
-        start();compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        start();openDailyReview()
         compose.onNodeWithContentDescription("روز بعد").performClick()
         compose.onNodeWithTag("review_day_$tomorrow").assertIsDisplayed()
         compose.onNodeWithText("کار فردا").assertIsDisplayed()
         compose.onNode(hasText("مصوبات",substring=false) and hasClickAction()).performClick()
-        compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        openToday()
         compose.onNodeWithTag("review_day_$tomorrow").assertIsDisplayed()
         compose.onNodeWithContentDescription("ثبت مصوبه برای این روز").performClick()
         compose.onNodeWithText("سررسید - ${Solar.label(LocalDate.ofEpochDay(tomorrow))}").assertExists()
     }
     @Test fun dailyReviewSupportsHorizontalPaging() {
-        start();compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        start();openDailyReview()
         val today=LocalDate.now().toEpochDay()
         compose.onNodeWithTag("daily_pager").performTouchInput {swipeLeft()}
         compose.waitUntil(15000) {compose.onAllNodesWithTag("review_day_$today").fetchSemanticsNodes().none{it.boundsInRoot.width>400f}}
-        compose.onNodeWithText("امروز",substring=false).performClick()
+        compose.onNode(hasText("امروز",substring=false) and hasAnyAncestor(hasTestTag("section_swipe_3"))).performClick()
         compose.onNodeWithTag("review_day_$today").assertIsDisplayed()
     }
     @Test fun reviewExcludesAudioAndTheEditorArchiveOffersPlaybackWithoutStartingRecognition() {
         store.saveRecording(Recording(path="/private/review.wav",created=System.currentTimeMillis(),seconds=12))
-        start();compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        start();openDailyReview()
         compose.onNodeWithText("یادداشت صوتی",substring=false).assertDoesNotExist()
         compose.onNodeWithText("پیگیری",useUnmergedTree=true).performClick()
         compose.onNodeWithText("ثبت مصوبه",substring=false).performClick()

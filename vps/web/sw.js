@@ -1,4 +1,4 @@
-const CACHE = "peygir-shell-4.11.0";
+const CACHE = "peygir-shell-4.11.0-workflow";
 const SHELL = [
   "/app/",
   "/app/index.html",
@@ -90,14 +90,23 @@ self.addEventListener("push", (event) =>
       const safe = {
         profileId: UUID.test(data.profileId || "") ? data.profileId : null,
         recordId: UUID.test(data.recordId || "") ? data.recordId : null,
+        daily: data.kind === "daily",
       };
+      const progress = ["reminder", "midpoint", "reviewReturned"].includes(data.kind);
+      const meeting = ["invitation", "meeting", "meetingReminder"].includes(data.kind);
+      const actions = valid ? [
+        { action: "open", title: data.kind === "daily" ? "مرور امروز" : meeting ? "جزئیات جلسه" : "مشاهدهٔ مصوبه" },
+        ...(progress ? [{ action: "report", title: "ثبت گزارش" }] : []),
+      ] : [];
       await self.registration.showNotification(
         valid
           ? String(payload.title || "پیگیر").slice(0, 220)
           : "پیگیر - اطلاع تازه",
         {
           body: valid
-            ? "برای مشاهده و پیگیری، پیگیر را باز کنید"
+            ? meeting ? "زمان و جزئیات جلسه را در پیگیر ببینید"
+              : progress ? "جزئیات را ببینید یا نتیجهٔ پیگیری را ثبت کنید"
+              : "برای مشاهده و پیگیری، پیگیر را باز کنید"
             : "برای مشاهده، وارد حساب مربوط به این اعلان شوید",
           icon: "/app/icon-192.png",
           badge: "/app/icon-192.png",
@@ -107,6 +116,7 @@ self.addEventListener("push", (event) =>
               : "peygir",
           renotify: false,
           data: safe,
+          actions,
         },
       );
       for (const client of await self.clients.matchAll({ type: "window" }))
@@ -121,7 +131,8 @@ self.addEventListener("notificationclick", (event) => {
     (async () => {
       const data = event.notification.data || {},
         profileId = UUID.test(data.profileId || "") ? data.profileId : null,
-        recordId = UUID.test(data.recordId || "") ? data.recordId : null;
+        recordId = UUID.test(data.recordId || "") ? data.recordId : null,
+        report = event.action === "report";
       const windows = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true,
@@ -133,14 +144,18 @@ self.addEventListener("notificationclick", (event) => {
       );
       if (target) {
         await target.focus();
-        target.postMessage({ type: "open-record", profileId, recordId });
+        target.postMessage(data.webUpdate === true
+          ? { type: "open-update" }
+          : { type: "open-record", profileId, recordId, report, daily: data.daily === true });
       } else
         await self.clients.openWindow(
           "/app/" +
-            (profileId
+            (data.webUpdate === true ? "?update=1" : profileId
               ? "?account=" +
                 encodeURIComponent(profileId) +
-                (recordId ? "&record=" + encodeURIComponent(recordId) : "")
+                (recordId ? "&record=" + encodeURIComponent(recordId) : "") +
+                (report ? "&report=1" : "") +
+                (data.daily === true ? "&daily=1" : "")
               : ""),
         );
     })(),

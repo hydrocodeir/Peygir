@@ -68,7 +68,7 @@ object Reminders {
         try { if(exact(context)) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi) else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi) }
         catch(_: SecurityException) { manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi) }
     }
-    private fun notification(context: Context, id: Int, title: String, body: String, taskId: Long = 0, reviewDay: Long? = null, token: String? = null, silent: Boolean = false): Boolean {
+    private fun notification(context: Context, id: Int, title: String, body: String, taskId: Long = 0, reviewDay: Long? = null, token: String? = null, silent: Boolean = false, quickDone: Boolean = false): Boolean {
         val channel=if(reviewDay==null) CHANNEL else REVIEW_CHANNEL
         if(!allowed(context,channel)) return false
         val intent=Accounts.intent(context,Intent(context,MainActivity::class.java)).putExtra("task_id",taskId).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -77,8 +77,19 @@ object Reminders {
         val open=PendingIntent.getActivity(context,id,intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder=NotificationCompat.Builder(context,channel).setSmallIcon(R.drawable.ic_notification).setContentTitle(Accounts.profile(context)?.let{"${it.label} - $title"} ?: title).setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body)).setContentIntent(open).setAutoCancel(true).setPriority(if(reviewDay==null) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT).setCategory(NotificationCompat.CATEGORY_REMINDER).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         if(silent) builder.setSilent(true)
+        if(reviewDay!=null) builder.addAction(0,"مرور امروز",open)
+        if(taskId>0) {
+            val reportIntent=Intent(intent).setData(android.net.Uri.parse("peygir://task-report/${Accounts.id(context)}/$taskId"))
+                .putExtra("report_task",true)
+            val report=PendingIntent.getActivity(context,id,reportIntent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(NotificationCompat.Action.Builder(0,"ثبت گزارش",report).setAuthenticationRequired(true).build())
+        }
         if(taskId>0 && token!=null) {
-            listOf(ReminderActionReceiver.DONE to (if(OrgAccess.deputy(context)) "ارسال برای تأیید رئیس" else "انجام شد"),ReminderActionReceiver.SNOOZE to "یک ساعت دیگر یادآوری کن").forEach {(action,label)->
+            val actions=buildList {
+                if(quickDone) add(ReminderActionReceiver.DONE to "انجام شد")
+                add(ReminderActionReceiver.SNOOZE to "یک ساعت دیگر")
+            }
+            actions.forEach {(action,label)->
                 val intent=Accounts.intent(context,Intent(context,ReminderActionReceiver::class.java)).setAction(action)
                     .setData(android.net.Uri.parse("peygir://task-action/${Accounts.id(context)}/$taskId/$token/${action.substringAfterLast('.')}"))
                     .putExtra("task_id",taskId).putExtra("token",token)
@@ -104,7 +115,7 @@ object Reminders {
             if(t==null || t.status==Status.DONE) store.delivered(rs.map { it.id })
             else {
                 val token=java.util.UUID.randomUUID().toString()
-                if(notification(context,t.id.toInt(),"زمان پیگیری - ${t.title}","مسئول: ${t.owner}\nسررسید: ${Solar.label(LocalDate.ofEpochDay(t.due))}\nوضعیت: ${t.status.label}",t.id,token=token)) {
+                if(notification(context,t.id.toInt(),"زمان پیگیری - ${t.title}","مسئول: ${t.owner}\nسررسید: ${Solar.label(LocalDate.ofEpochDay(t.due))}\nوضعیت: ${t.status.label}",t.id,token=token,quickDone=quickDone(context,t))) {
                     if(!store.activateNotification(t.id,token,rs.map{it.id})) Accounts.cancelTask(context,t.id.toInt())
                 }
             }
@@ -115,7 +126,7 @@ object Reminders {
             .forEach {active->
                 data.tasks.find{it.id.toInt()==active.id && it.status!=Status.DONE}?.let {task->
                     val token=java.util.UUID.randomUUID().toString()
-                    if(notification(context,task.id.toInt(),"زمان پیگیری - ${task.title}","مسئول: ${task.owner}\nسررسید: ${Solar.label(LocalDate.ofEpochDay(task.due))}\nوضعیت: ${task.status.label}",task.id,token=token,silent=true)) {
+                    if(notification(context,task.id.toInt(),"زمان پیگیری - ${task.title}","مسئول: ${task.owner}\nسررسید: ${Solar.label(LocalDate.ofEpochDay(task.due))}\nوضعیت: ${task.status.label}",task.id,token=token,silent=true,quickDone=quickDone(context,task))) {
                         if(!store.activateNotification(task.id,token,emptyList())) Accounts.cancelTask(context,task.id.toInt())
                     }
                 }
@@ -130,9 +141,12 @@ object Reminders {
         schedule(context)
     }
     fun test(context: Context) = notification(context,-51,"پیگیر آماده است","اعلان‌ها فعال‌اند؛ زمان پیگیری را در فرم هر مصوبه انتخاب کنید.")
+    private fun quickDone(context: Context,task: Resolution)=task.assignee==null && !OrgAccess.deputy(context) &&
+        task.status in listOf(Status.WAITING,Status.ACTIVE)
     @Synchronized fun handleAction(source: Context, intent: Intent): Boolean {
         val context=Accounts.fromIntent(source,intent) ?: return false
         if(context.getSharedPreferences("shared_status",0).getBoolean("auth_expired",false)) return false
+        if(intent.action==MeetingAlerts.SNOOZE) return MeetingAlerts.snooze(context,intent)
         if(intent.action !in setOf(ReminderActionReceiver.DONE,ReminderActionReceiver.SNOOZE)) return false
         val id=intent.getLongExtra("task_id",0);val token=intent.getStringExtra("token") ?: return false
         if(id<=0 || !Store.get(context).notificationAction(id,token,intent.action==ReminderActionReceiver.SNOOZE)) return false
@@ -144,7 +158,7 @@ object Reminders {
 }
 class ReminderActionReceiver: BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if(intent.action !in setOf(DONE,SNOOZE)) return
+        if(intent.action !in setOf(DONE,SNOOZE,MeetingAlerts.SNOOZE)) return
         val pending=goAsync()
         Reminders.background {try {Reminders.handleAction(context,intent)} catch(e:Exception) {android.util.Log.e("Peygir","Notification action failed",e)} finally {pending.finish()}}
     }

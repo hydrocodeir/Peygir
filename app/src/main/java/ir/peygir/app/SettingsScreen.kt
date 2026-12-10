@@ -32,7 +32,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.LocalTime
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable fun SettingsScreen(mode: String, setMode: (String)->Unit, message: (String)->Unit, dynamicColors: Boolean = false, setDynamicColors: (Boolean)->Unit = {}, restored: ()->Unit = {},showTitle: Boolean=true) {
+@Composable fun SettingsScreen(mode: String, setMode: (String)->Unit, message: (String)->Unit, dynamicColors: Boolean = false, setDynamicColors: (Boolean)->Unit = {}, restored: ()->Unit = {},showTitle: Boolean=true,initialGroup: String="") {
     val context=LocalContext.current
     val prefs=remember {context.getSharedPreferences("settings",0)}
     val dictationMode=rememberDictationMode()
@@ -52,7 +52,7 @@ import java.time.LocalTime
     fun openSettings(action: String) {try {context.startActivity(Intent(action,Uri.parse("package:${context.packageName}")))} catch(_:Exception) {context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:${context.packageName}")))}}
     val settingsScroll=rememberScrollState()
     val settingsScope=rememberCoroutineScope()
-    var group by rememberSaveable {mutableStateOf("")}
+    var group by rememberSaveable {mutableStateOf(initialGroup)}
     var help by rememberSaveable {mutableStateOf(false)}
     val syncRevision by SharedSync.revision.collectAsState()
     val syncError=remember(syncRevision){context.getSharedPreferences("shared_status",0).getString("error","").orEmpty()}

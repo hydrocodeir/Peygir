@@ -39,11 +39,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val accountRequest=mutableStateOf<String?>(null)
     private val request=mutableStateOf(0L)
+    private val requestReport=mutableStateOf(false)
     private val meetingRequest=mutableStateOf(0L)
     private val sharedRequest=mutableStateOf<String?>(null)
     private val widgetRequest=mutableStateOf<WidgetLaunch?>(null)
@@ -54,13 +56,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState);enableEdgeToEdge()
         accountRequest.value=accountForIntent(intent);request.value=intent.getLongExtra("task_id",0);widgetRequest.value=WidgetLaunch.from(intent);sharedRequest.value=intent.getStringExtra("shared_record");meetingRequest.value=intent.getLongExtra("meeting_id",0)
-        setContent {PeygirEntry {PeygirApp(requestAccount=accountRequest.value,requestTask=request.value,consume={accountRequest.value=null;request.value=0;widgetRequest.value=null;sharedRequest.value=null;meetingRequest.value=0},widgetLaunch=widgetRequest.value,sharedRecord=sharedRequest.value,requestMeeting=meetingRequest.value)}}
+        requestReport.value=intent.getBooleanExtra("report_task",false)
+        setContent {PeygirEntry {PeygirApp(requestAccount=accountRequest.value,requestTask=request.value,consume={accountRequest.value=null;request.value=0;widgetRequest.value=null;sharedRequest.value=null;meetingRequest.value=0;requestReport.value=false},widgetLaunch=widgetRequest.value,sharedRecord=sharedRequest.value,requestMeeting=meetingRequest.value,reportTask=requestReport.value)}}
     }
     private fun accountForIntent(intent: Intent): String? = if(intent.hasExtra(Accounts.EXTRA)) intent.getStringExtra(Accounts.EXTRA) else if(Accounts.list(this).size>1 && (intent.hasExtra("task_id") || intent.hasExtra("meeting_id") || intent.hasExtra("shared_record") || WidgetLaunch.from(intent)!=null)) "invalid" else null
-    override fun onNewIntent(intent: Intent) {super.onNewIntent(intent);setIntent(intent);accountRequest.value=accountForIntent(intent);request.value=intent.getLongExtra("task_id",0);widgetRequest.value=WidgetLaunch.from(intent);sharedRequest.value=intent.getStringExtra("shared_record");meetingRequest.value=intent.getLongExtra("meeting_id",0)}
+    override fun onNewIntent(intent: Intent) {super.onNewIntent(intent);setIntent(intent);accountRequest.value=accountForIntent(intent);request.value=intent.getLongExtra("task_id",0);widgetRequest.value=WidgetLaunch.from(intent);sharedRequest.value=intent.getStringExtra("shared_record");meetingRequest.value=intent.getLongExtra("meeting_id",0);requestReport.value=intent.getBooleanExtra("report_task",false)}
+    override fun onStart() {
+        super.onStart()
+        AppUpdater.onForeground(this)
+    }
 }
 
-@Composable internal fun PeygirApp(requestTask: Long = 0, consume: () -> Unit = {}, widgetLaunch: WidgetLaunch? = null,sharedRecord: String?=null,requestMeeting: Long=0,initialSection: Int?=null,calendarClock: ()->java.time.LocalDateTime = {java.time.LocalDateTime.now()},requestAccount: String?=null) {
+@Composable internal fun PeygirApp(requestTask: Long = 0, consume: () -> Unit = {}, widgetLaunch: WidgetLaunch? = null,sharedRecord: String?=null,requestMeeting: Long=0,initialSection: Int?=null,calendarClock: ()->java.time.LocalDateTime = {java.time.LocalDateTime.now()},requestAccount: String?=null,reportTask: Boolean=false) {
     val root=Accounts.root(LocalContext.current)
     val profileRevision by Accounts.revision.collectAsState()
     val active=remember(profileRevision){Accounts.active(root)}
@@ -68,11 +75,11 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(requestAccount,active) {if(!invalid && requestAccount!=null && requestAccount!=active) withContext(Dispatchers.IO){Accounts.select(root,requestAccount)}}
     if(invalid) PeygirTheme("system"){Surface(Modifier.fillMaxSize()){Column(Modifier.fillMaxSize().padding(24.dp),verticalArrangement=Arrangement.Center){Text("حساب مربوط به این اعلان یا ویجت در دسترس نیست. شرکت را از داخل پیگیر انتخاب کنید.");Button(onClick=consume){Text("بازکردن پیگیر")}}}}
     else if(requestAccount!=null && requestAccount!=active) PeygirTheme("system"){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}}
-    else key(active) {CompositionLocalProvider(LocalContext provides Accounts.context(root,active)) {PeygirCompanyApp(requestTask,consume,widgetLaunch,sharedRecord,requestMeeting,initialSection,calendarClock)}}
+    else key(active) {CompositionLocalProvider(LocalContext provides Accounts.context(root,active)) {PeygirCompanyApp(requestTask,consume,widgetLaunch,sharedRecord,requestMeeting,initialSection,calendarClock,reportTask)}}
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun PeygirCompanyApp(requestTask: Long = 0, consume: () -> Unit = {}, widgetLaunch: WidgetLaunch? = null,sharedRecord: String?=null,requestMeeting: Long=0,initialSection: Int?=null,calendarClock: ()->java.time.LocalDateTime = {java.time.LocalDateTime.now()}) {
+@Composable private fun PeygirCompanyApp(requestTask: Long = 0, consume: () -> Unit = {}, widgetLaunch: WidgetLaunch? = null,sharedRecord: String?=null,requestMeeting: Long=0,initialSection: Int?=null,calendarClock: ()->java.time.LocalDateTime = {java.time.LocalDateTime.now()},reportTask: Boolean=false) {
     val context=LocalContext.current
     val store=remember {Store.get(context)}
     val accountRevision by SharedSync.revision.collectAsState()
@@ -94,21 +101,34 @@ class MainActivity : ComponentActivity() {
     var loadError by remember {mutableStateOf(false)}
     var revision by remember {mutableIntStateOf(0)}
     var today by remember {mutableLongStateOf(LocalDate.now().toEpochDay())}
-    val pageOrder=listOf(2,0,1,3)
-    val pager=rememberPagerState(initialPage=pageOrder.indexOf(initialSection ?: options.launchSection(prefs.getInt("last_section",2))).coerceAtLeast(0),pageCount={4})
+    var minuteNow by remember {mutableStateOf(calendarClock().toLocalTime().truncatedTo(ChronoUnit.MINUTES))}
+    val pageOrder=listOf(3,2,1,0)
+    val startSection=remember {initialSection ?: options.launchSection(prefs.getInt("last_section",3))}
+    val pager=rememberPagerState(initialPage=pageOrder.indexOf(startSection).coerceAtLeast(0),pageCount={4})
     LaunchedEffect(pager.settledPage) {prefs.edit().putInt("last_section",pageOrder[pager.settledPage]).apply()}
     val page=pageOrder[pager.currentPage]
     var settingsOpen by rememberSaveable {mutableStateOf(false)}
+    var settingsGroup by rememberSaveable {mutableStateOf("")}
     val sectionState=rememberSaveableStateHolder()
+    val calendarState=rememberSaveableStateHolder()
     var filter by rememberSaveable {mutableStateOf("open")}
     var calendarDay by rememberSaveable {mutableLongStateOf(LocalDate.now().toEpochDay())}
     var calendarVersion by rememberSaveable {mutableIntStateOf(0)}
+    var previousCalendarVersion by remember {mutableIntStateOf(calendarVersion)}
+    LaunchedEffect(calendarVersion) {
+        if(previousCalendarVersion!=calendarVersion) {
+            calendarState.removeState(previousCalendarVersion)
+            previousCalendarVersion=calendarVersion
+        }
+    }
     var calendarMode by rememberSaveable {mutableStateOf(options.calendar)}
     var previousCalendarPreference by remember {mutableStateOf(options.calendar)}
     LaunchedEffect(options.calendar) {if(previousCalendarPreference!=options.calendar) {calendarMode=options.calendar;calendarVersion++;previousCalendarPreference=options.calendar}}
     var selectedMeeting by rememberSaveable {mutableLongStateOf(0)}
+    var meetingReturnPage by rememberSaveable {mutableIntStateOf(2)}
     var editTask by rememberSaveable {mutableStateOf<String?>(null)}
     var taskEditing by rememberSaveable {mutableStateOf(false)}
+    var reportInitially by rememberSaveable {mutableStateOf(false)}
     var proposalSource by rememberSaveable {mutableStateOf("")}
     val drafts=remember {context.getSharedPreferences("drafts",0)}
     var savedProposals by rememberSaveable {mutableStateOf("")}
@@ -132,6 +152,14 @@ class MainActivity : ComponentActivity() {
     fun navigate(index: Int) {settingsOpen=false;scope.launch {pager.scrollToPage(pageOrder.indexOf(index))}}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     fun message(text: String) {scope.launch {snackbar.showSnackbar(text)}}
+    var saveSyncBaseline by rememberSaveable {mutableStateOf<Long?>(null)}
+    LaunchedEffect(serverState.lastSuccess,accountRevision,saveSyncBaseline) {
+        val baseline=saveSyncBaseline ?: return@LaunchedEffect
+        if(serverState.lastSuccess>baseline && withContext(Dispatchers.IO){SharedStore(store).counts()}== (0 to 0)) {
+            saveSyncBaseline=null
+            message("همگام شد")
+        }
+    }
     fun action(success: String, finished: () -> Unit = {}, block: () -> Unit) {
         if(busy) return
         busy=true;editorFeedback=""
@@ -140,8 +168,11 @@ class MainActivity : ComponentActivity() {
                 data=withContext(Dispatchers.IO) {block();store.snapshot()}
                 loadError=false
                 finished();revision++
+                val queued=sharedAccount && success.isNotBlank() &&
+                    withContext(Dispatchers.IO){SharedStore(store).counts().first>0}
+                if(queued) saveSyncBaseline=serverState.lastSuccess
                 SharedSync.request(context)
-                if(success.isNotBlank()) message(success)
+                if(success.isNotBlank()) message(if(queued) "روی این گوشی ذخیره شد؛ در انتظار همگام‌سازی" else success)
                 withContext(Dispatchers.IO) {runCatching {Reminders.process(context);ReviewWidget.updateAll(context)}}
             } catch(e:CancellationException) {throw e}
             catch(e:Exception) {val text=e.message?.takeIf { it.any { c -> c in 'آ'..'ی' } } ?: "ثبت تغییرات ناموفق بود؛ دوباره امتحان کنید.";editorFeedback=text;message(text)}
@@ -156,7 +187,12 @@ class MainActivity : ComponentActivity() {
             revision++;calendarFocus++
             withContext(Dispatchers.IO) {runCatching {Reminders.process(context);ReviewWidget.updateAll(context)}}
             SharedJobs.schedule(context);ServerNetwork.observe(context)
-            while(isActive) {today=LocalDate.now().toEpochDay();SharedSync.request(context,force=false);delay(5_000)}
+            while(isActive) {
+                today=LocalDate.now().toEpochDay()
+                minuteNow=calendarClock().toLocalTime().truncatedTo(ChronoUnit.MINUTES)
+                SharedSync.request(context,force=false)
+                delay(5_000)
+            }
         }
     }
     LaunchedEffect(revision) {
@@ -170,18 +206,32 @@ class MainActivity : ComponentActivity() {
     }
     fun discardEditor() {store.discardDraftRecordings(draftSession);revision++;editTask=null;proposalSource="";sourceRecording=null;recordingForInput=null;batchSource="";savedProposals=""}
     fun beginSession() {store.discardDraftRecordings(draftSession);draftSession=java.util.UUID.randomUUID().toString();editorSession++;proposalSource="";batchSource="";savedProposals="";recordingForInput=null;sourceRecording=null}
-    fun openTask(task: Resolution) {beginSession();taskEditing=false;editTask=task.encode()}
+    fun openTask(task: Resolution) {beginSession();reportInitially=false;taskEditing=false;editTask=task.encode()}
     fun newTask(meetingId: Long? = selectedMeeting.takeIf{page==2 && it>0}, due: Long = if(page==3) reviewDay else LocalDate.now().plusDays(1).toEpochDay(), recordingId: Long? = null) {if(deputy) return;beginSession();taskEditing=true;recordingForInput=recordingId;editTask=Resolution(meetingId=meetingId,due=due).encode()}
-    fun newMeeting(day: Long = LocalDate.now().toEpochDay(),start: Int? = null) {if(deputy) return;if(editTask!=null) discardEditor();newMeetingDay=day;newMeetingStart=start;newMeetingTemplate=null;editMeeting=0;selectedMeeting=0;navigate(2)}
+    fun newMeeting(day: Long = LocalDate.now().toEpochDay(),start: Int? = null) {
+        if(deputy) return
+        if(editTask!=null) discardEditor()
+        meetingReturnPage=page
+        newMeetingDay=day;newMeetingStart=start;newMeetingTemplate=null;editMeeting=0
+    }
+    fun openMeeting(id: Long, returnPage: Int = page) {
+        meetingReturnPage=returnPage
+        selectedMeeting=id
+        navigate(2)
+    }
+    fun closeMeeting() {
+        selectedMeeting=0
+        if(meetingReturnPage!=2) navigate(meetingReturnPage)
+    }
     fun copyMeeting(source: Meeting) {
         if(deputy) return
         val draft=MeetingCopies.draft(source)
         newMeetingTemplate=MeetingCopies.encode(draft);newMeetingDay=draft.date;newMeetingStart=draft.start;editMeeting=0;navigate(2)
     }
-    LaunchedEffect(requestTask,requestMeeting,widgetLaunch,data.tasks,data.meetings,loading) {
-        if(requestMeeting>0 && !loading) {data.meetings.find{it.id==requestMeeting}?.let{selectedMeeting=it.id;navigate(2)};consume()}
+    LaunchedEffect(requestTask,requestMeeting,widgetLaunch,data.tasks,data.meetings,loading,reportTask) {
+        if(requestMeeting>0 && !loading) {data.meetings.find{it.id==requestMeeting}?.let{openMeeting(it.id,2)};consume()}
         else if(requestTask>0 && !loading) {
-            data.tasks.find{it.id==requestTask}?.let(::openTask)
+            data.tasks.find{it.id==requestTask}?.let{openTask(it);reportInitially=reportTask}
             navigate(1);consume()
         } else if(widgetLaunch!=null && !loading) {
             val day=WidgetDays.clamp(widgetLaunch.day)
@@ -197,16 +247,44 @@ class MainActivity : ComponentActivity() {
     LaunchedEffect(sharedRecord,data,loading) {
         if(sharedRecord!=null && !loading) {
             val match=withContext(Dispatchers.IO){SharedStore(store).remoteLocalId(sharedRecord)}
-            if(match!=null) {if(match.first=="meeting") {selectedMeeting=match.second;navigate(2)} else data.tasks.find{it.id==match.second}?.let{openTask(it);navigate(1)};consume()}
+            if(match!=null) {if(match.first=="meeting") openMeeting(match.second,2) else data.tasks.find{it.id==match.second}?.let{openTask(it);navigate(1)};consume()}
             else SharedSync.request(context)
         }
     }
-    if(serverDetails && sharedAccount) AlertDialog(onDismissRequest={serverDetails=false},title={Text("اتصال به سرور")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text(serverState.label)
-        if(serverState.lastSuccess>0) Text("آخرین پاسخ موفق: ${java.time.Instant.ofEpochMilli(serverState.lastSuccess).atZone(java.time.ZoneId.systemDefault()).toLocalTime().withNano(0).withSecond(0).toString().fa()}",style=MaterialTheme.typography.bodySmall)
-        if(!serverState.connected && !serverState.loginRequired) Text("تلاش مجدد خودکار انجام می‌شود؛ اطلاعات روی گوشی محفوظ است.",style=MaterialTheme.typography.bodySmall)
-        if(serverState.loginRequired) Text("از تنظیمات حساب، دوباره وارد شوید.")
-    }},confirmButton={TextButton(onClick={serverDetails=false;if(serverState.loginRequired) settingsOpen=true else {revision++;SharedSync.request(context)}},enabled=!serverWorking){Text(if(serverState.loginRequired) "تنظیمات حساب" else "تازه‌سازی")}},dismissButton={TextButton(onClick={serverDetails=false}){Text("بستن")}})
+    if(serverDetails && sharedAccount) {
+        var counts by remember {mutableStateOf(0 to 0)}
+        var lastSaved by remember {mutableLongStateOf(0)}
+        LaunchedEffect(revision,accountRevision,serverState.checking) {
+            val result=withContext(Dispatchers.IO) {
+                SharedStore(store).counts() to context.getSharedPreferences("shared_status",0).getLong("last",0)
+            }
+            counts=result.first;lastSaved=result.second
+        }
+        fun accountSettings() {
+            serverDetails=false;settingsGroup="account";settingsOpen=true
+        }
+        AlertDialog(onDismissRequest={serverDetails=false},title={Text("همگام‌سازی این شرکت")},text={
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(if(serverWorking) "در حال ارسال و دریافت…" else serverState.label,style=MaterialTheme.typography.titleSmall)
+                if(serverWorking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                CountLabel("در انتظار ارسال",counts.first)
+                if(counts.second>0) {
+                    CountLabel("تغییر هم‌زمان نیازمند بررسی",counts.second,color=MaterialTheme.colorScheme.error)
+                    TextButton(onClick=::accountSettings) {Text("بررسی تغییرهای هم‌زمان")}
+                }
+                val last=maxOf(serverState.lastSuccess,lastSaved)
+                if(last>0) {
+                    val at=java.time.Instant.ofEpochMilli(last).atZone(java.time.ZoneId.systemDefault())
+                    Text("آخرین همگام‌سازی: ${Solar.label(at.toLocalDate())} - ${at.toLocalTime().withNano(0).withSecond(0).toString().fa()}",style=MaterialTheme.typography.bodySmall)
+                }
+                if(!serverState.connected && !serverState.loginRequired)
+                    Text("با برگشت اتصال، ارسال خودکار ادامه پیدا می‌کند.",style=MaterialTheme.typography.bodySmall)
+            }
+        },confirmButton={TextButton(onClick={
+            if(serverState.loginRequired) accountSettings() else {revision++;SharedSync.request(context)}
+        },enabled=!serverWorking){Text(if(serverState.loginRequired) "ورود دوباره" else "همگام‌سازی اکنون")}},
+            dismissButton={TextButton(onClick={serverDetails=false}){Text("بستن")}})
+    }
     var lastPrincipal by remember {mutableStateOf(OrgAccess.company(context)+"|"+OrgAccess.id(context))}
     LaunchedEffect(accountRevision,data.tasks,data.meetings) {
         val principal=OrgAccess.company(context)+"|"+OrgAccess.id(context)
@@ -215,28 +293,35 @@ class MainActivity : ComponentActivity() {
         if(selectedMeeting>0 && data.meetings.none{it.id==selectedMeeting}) selectedMeeting=0
     }
     fun selectFilter(value: String) {filter=value;navigate(1);selectedMeeting=0}
-    BackHandler(enabled=settingsOpen || page!=2 || selectedMeeting>0) {when {settingsOpen -> settingsOpen=false;selectedMeeting>0 && page==2 -> selectedMeeting=0;else -> navigate(2)}}
+    BackHandler(enabled=settingsOpen || page!=startSection || selectedMeeting>0) {
+        when {settingsOpen -> settingsOpen=false;selectedMeeting>0 && page==2 -> closeMeeting();else -> navigate(startSection)}
+    }
     PeygirTheme(mode=mode,dynamicColors=dynamicColors) {
         if(companiesOpen) CompanySwitcher({companiesOpen=false})
         Scaffold(
-            topBar={TopAppBar(title={ServerTitle(Accounts.profile(context)?.label?.removePrefix("شرکت ") ?: if(settingsOpen) "تنظیمات" else if(selectedMeeting>0 && page==2) "جزئیات جلسه" else "پیگیر",serverState.takeIf{sharedAccount},compactTitle=Accounts.profile(context)!=null,switchCompany={companiesOpen=true}){serverDetails=true}},navigationIcon={if(settingsOpen || (selectedMeeting>0 && page==2)) IconButton(onClick={if(settingsOpen) settingsOpen=false else selectedMeeting=0}){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"بازگشت")}},actions={if(!settingsOpen) {if(!deputy && page in listOf(0,1)) {
+            topBar={TopAppBar(title={ServerTitle(Accounts.profile(context)?.label?.removePrefix("شرکت ") ?: if(settingsOpen) "تنظیمات" else if(selectedMeeting>0 && page==2) "جزئیات جلسه" else "پیگیر",serverState.takeIf{sharedAccount},compactTitle=Accounts.profile(context)!=null,switchCompany={companiesOpen=true}){serverDetails=true}},navigationIcon={if(settingsOpen || (selectedMeeting>0 && page==2)) IconButton(onClick={if(settingsOpen) settingsOpen=false else closeMeeting()}){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"بازگشت")}},actions={if(!settingsOpen) {if(!deputy && page==0) {
                 val awaiting=data.tasks.count{it.status==Status.REVIEW}
                 if(role=="manager") {
                     if(awaiting>0) IconButton(onClick={selectFilter("review")},enabled=!loading && !busy){BadgedBox(badge={Badge{Text(if(awaiting>99) "۹۹+" else awaiting.fa())}}){Icon(Icons.Outlined.TaskAlt,"تأییدها")}}
-                    IconButton(onClick={newTask()},enabled=!loading && !busy){Icon(Icons.Outlined.Add,"ثبت مصوبه")}
-                } else if(Accounts.profile(context)!=null) IconButton(onClick={newTask()},enabled=!loading && !busy){Icon(Icons.Outlined.Add,"ثبت مصوبه")} else FilledTonalButton(onClick={newTask()},enabled=!loading && !busy,contentPadding=PaddingValues(horizontal=12.dp)){Icon(Icons.Outlined.Add,null,Modifier.size(18.dp));Spacer(Modifier.width(4.dp));Text("ثبت مصوبه")}
-            };ServerRefresh(serverWorking){revision++;SharedSync.request(context)};IconButton(onClick={settingsOpen=true}){Icon(Icons.Outlined.Settings,"تنظیمات")}}})},
-            bottomBar={NavigationBar {listOf((if(deputy) "جلسات من" else "جلسات") to Icons.Outlined.Groups,"پیگیری" to Icons.Outlined.Checklist,(if(deputy) "مصوبات من" else "مصوبات") to Icons.Outlined.TaskAlt,"مرور" to Icons.Outlined.CalendarMonth).forEachIndexed { i,(label,icon) -> NavigationBarItem(selected=!settingsOpen && page==pageOrder[i],onClick={navigate(pageOrder[i]);selectedMeeting=0},icon={val awaiting=if(role=="manager" && i==1) data.tasks.count{it.status==Status.REVIEW} else 0
-                Box(Modifier.size(32.dp),contentAlignment=Alignment.Center){Icon(icon,null,Modifier.size(24.dp));if(awaiting>0) Badge(containerColor=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.TopEnd).testTag("approval_badge").semantics{contentDescription="${awaiting.fa()} مصوبه نیازمند تأیید"}){Text(if(awaiting>99) "۹۹+" else awaiting.fa())}}},label={Text(label)})}}},
+                }
+                FilledTonalButton(onClick={newTask()},enabled=!loading && !busy,contentPadding=PaddingValues(horizontal=12.dp)) {
+                    Icon(Icons.Outlined.Add,null,Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp));Text("ثبت مصوبه",maxLines=1)
+                }
+            };ServerRefresh(serverWorking){revision++;SharedSync.request(context)};IconButton(onClick={settingsGroup="";settingsOpen=true}){Icon(Icons.Outlined.Settings,"تنظیمات")}}})},
+            bottomBar={NavigationBar {listOf("امروز" to Icons.Outlined.CalendarMonth,"جلسات" to Icons.Outlined.Groups,"مصوبات" to Icons.Outlined.TaskAlt,"پیگیری" to Icons.Outlined.Checklist).forEachIndexed { i,(label,icon) -> NavigationBarItem(modifier=Modifier.testTag("main_tab_${pageOrder[i]}"),selected=!settingsOpen && page==pageOrder[i],onClick={navigate(pageOrder[i]);selectedMeeting=0},icon={val awaiting=if(role=="manager" && pageOrder[i]==0) data.tasks.count{it.status!=Status.DONE && (it.status==Status.REVIEW || Presentation.pendingExtension(it))} else 0
+                Box(Modifier.size(32.dp),contentAlignment=Alignment.Center){Icon(icon,null,Modifier.size(24.dp));if(awaiting>0) Badge(containerColor=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.TopEnd).testTag("approval_badge").semantics{contentDescription="${awaiting.fa()} مصوبه نیازمند تأیید"}){Text(if(awaiting>99) "۹۹+" else awaiting.fa())}}},label={Text(label,maxLines=1)})}}},
             snackbarHost={SnackbarHost(snackbar)}
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize().padding(padding)) {
+            if(!settingsOpen && !loading) AppUpdateNotice(::message)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 if(loading) CircularProgressIndicator(Modifier.align(Alignment.Center))
                 else if(loadError) Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally) {Text("اطلاعات خوانده نشد.");Button(onClick={revision++}){Text("تلاش دوباره")}}
                 else if(settingsOpen) key(settingsRevision) {SettingsScreen(mode,{mode=it;prefs.edit().putString("theme",it).apply()},::message,dynamicColors,{dynamicColors=it;prefs.edit().putBoolean("dynamic_colors",it).apply()},{
                     mode=prefs.getString("theme","system") ?: "system";dynamicColors=prefs.getBoolean("dynamic_colors",false)
                     selectedMeeting=0;settingsRevision++;revision++
-                },showTitle=false)}
+                },showTitle=false,initialGroup=settingsGroup)}
                 else HorizontalPager(pager,Modifier.fillMaxSize().testTag("sections_pager"),key={pageOrder[it]}) { position ->
                     val section=pageOrder[position]
                     sectionState.SaveableStateProvider(section) {
@@ -244,9 +329,15 @@ class MainActivity : ComponentActivity() {
                             Box(Modifier.weight(1f)) {
                                 when(section) {
                                     0 -> DashboardScreen(data,today,::selectFilter,::openTask,{id,s -> action("وضعیت به‌روز شد") {store.status(id,s)}},{navigate(3)},{newTask()},addMeeting={newMeeting()})
-                                    1 -> TaskListScreen(data,today,filter,{filter=it},::openTask,{id,s->action("وضعیت به‌روز شد"){store.status(id,s)}})
-                                    2 -> if(selectedMeeting==0L) key(calendarVersion) {MeetingCalendarScreen(data,{selectedMeeting=it},{newMeeting(it)},if(deputy) null else ({deletingMeeting=it}),initialDay=calendarDay,initialMode=calendarMode,createAt={day,start->newMeeting(day,start)},active=page==2,focusVersion=calendarFocus,clock=calendarClock)} else MeetingDetail(data,selectedMeeting,today,::openTask,{id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},{if(!deputy) editMeeting=selectedMeeting},{newTask(selectedMeeting)},if(deputy) null else ({deletingMeeting=selectedMeeting}),copy=if(deputy) null else ({data.meetings.find{it.id==selectedMeeting}?.let(::copyMeeting)}),reminderChange={lead->val id=selectedMeeting;action(""){store.syncDb{MeetingAlerts.save(it,id,lead)}}})
-                                    3 -> key(reviewRequestVersion) {DailyReviewScreen(data,today,reviewDay,{reviewDay=it},::openTask,{id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},{selectedMeeting=it;navigate(2)},{r->newTask(r.meetingId,reviewDay,r.id)},{selectFilter("late")},{newTask(due=it)})}
+                                    1 -> TaskListScreen(data,today,filter,{filter=it},::openTask,
+                                        {id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},
+                                        add=if(deputy || loading || busy) null else ({newTask()}))
+                                    2 -> if(selectedMeeting==0L) calendarState.SaveableStateProvider(calendarVersion) {MeetingCalendarScreen(data,{openMeeting(it,2)},{newMeeting(it)},if(deputy) null else ({deletingMeeting=it}),initialDay=calendarDay,initialMode=calendarMode,createAt={day,start->newMeeting(day,start)},active=page==2,focusVersion=calendarFocus,clock=calendarClock)} else MeetingDetail(data,selectedMeeting,today,::openTask,{id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},{if(!deputy) editMeeting=selectedMeeting},{newTask(selectedMeeting)},if(deputy) null else ({deletingMeeting=selectedMeeting}),copy=if(deputy) null else ({data.meetings.find{it.id==selectedMeeting}?.let(::copyMeeting)}),reminderChange={lead->val id=selectedMeeting;action(""){store.syncDb{MeetingAlerts.save(it,id,lead)}}})
+                                    3 -> key(reviewRequestVersion) {
+                                        TodayScreen(data,today,minuteNow,reviewDay,{reviewDay=it},::openTask,
+                                            {id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},{openMeeting(it,3)},
+                                            {navigate(0)},{selectFilter("late")},{newTask(due=it)},{newMeeting(today)},reviewRequestVersion>0)
+                                    }
                                 }
                             }
                         }
@@ -254,28 +345,30 @@ class MainActivity : ComponentActivity() {
                 }
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
             }
+            }
         }
         editTask?.let { encoded -> key(editorSession,encoded) {
             val encodedTask=decodeTask(encoded)
             val task=data.tasks.find{it.id==encodedTask.id} ?: encodedTask
-            if(deputy) DeputyTaskDetails(task,data,busy,::discardEditor,{status->action("وضعیت به‌روز شد"){store.status(task.id,status)}},{text,onSaved->action("گزارش ثبت شد",onSaved){store.addFollowUp(task.id,text)}},editorFeedback)
-            else if(task.id>0 && !taskEditing) TaskSummary(task,data,busy,::discardEditor,
+            if(task.id>0 && (!taskEditing || deputy)) TaskSummary(task,data,busy,::discardEditor,
                 status={next->action(if(next==Status.DONE) "انجام مصوبه ثبت شد" else "وضعیت به‌روز شد",if(next in listOf(Status.DONE,Status.REVIEW)) ::discardEditor else ({})){store.status(task.id,next)}},
                 followUp={text,onSaved->action("نتیجهٔ پیگیری ثبت شد",onSaved){store.addFollowUp(task.id,text)}},feedback=editorFeedback,edit={taskEditing=true},
                 delete={action("مصوبه حذف شد",::discardEditor){store.deleteTask(task.id);Accounts.cancelTask(context,task.id.toInt())}},
                 reschedule={t,rs,kind,reason->action("تغییر موعد ثبت شد",::discardEditor){store.saveTask(t,rs,kind,reason);Accounts.cancelTask(context,t.id.toInt())}},
-                openMeeting={id->discardEditor();selectedMeeting=id;navigate(2)})
+                openMeeting={id->discardEditor();openMeeting(id)},
+                reviewChange={target,note->action(if(target==Status.REVIEW) "گزارش برای تأیید ثبت شد" else "مصوبه برای اصلاح برگشت",::discardEditor){store.reviewTask(task.id,target,note)}},
+                startReporting=reportInitially)
             else TaskEditor(task,data.meetings,data.reminders.filter{it.taskId==task.id},busy,::discardEditor,{t,rs->action("مصوبه ثبت شد",{
                 val captured=proposalSource.isNotBlank()
                 if(captured) {savedProposals=(savedProposals.split(',')+proposalSource).filter{it.isNotBlank()}.distinct().takeLast(500).joinToString(",")}
                 val remaining=if(captured && task.id==0L) Extractor.extract(batchSource).filterNot{it.key() in savedProposals.split(',')} else emptyList()
                 proposalSource="";recordingForInput=null
                 if(remaining.isNotEmpty()) {store.discardDraftRecordings(draftSession);draftSession=java.util.UUID.randomUUID().toString();editorSession++;editTask=Resolution(meetingId=t.meetingId,due=t.due).encode()} else discardEditor()
-            }){store.saveTask(t,rs,draftSession=draftSession,consumedRecording=sourceRecording);if(task.id>0 && t.due!=task.due) Accounts.cancelTask(context,task.id.toInt())}},if(task.id>0) ({action("مصوبه حذف شد",::discardEditor){store.deleteTask(task.id);Accounts.cancelTask(context,task.id.toInt())}}) else null,recordings=data.recordings+data.draftRecordings.filter{it.draftSession==draftSession},accepted=savedProposals.split(',').toSet(),recordingId=recordingForInput,refresh={revision++},message=::message,proposalSelected={proposalSource=it},initialSource=batchSource,batchChanged={batchSource=it},history=data.history.filter{it.taskId==task.id},feedback=editorFeedback,draftSession=draftSession,recordingUsed={sourceRecording=it},allTasks=data.tasks,followUps=data.followUps.filter{it.taskId==task.id},onFollowUp={text,onSaved->action("نتیجهٔ پیگیری ثبت شد",onSaved){store.addFollowUp(task.id,text)}},reschedule={t,rs,kind,reason->action("تغییر موعد ثبت شد",::discardEditor){store.saveTask(t,rs,kind,reason,draftSession,sourceRecording);Accounts.cancelTask(context,t.id.toInt())}},approval={s->action(if(s==Status.DONE) "انجام مصوبه تأیید شد" else "مصوبه برای ادامهٔ کار برگشت",::discardEditor){store.status(task.id,s)}})
+            }){store.saveTask(t,rs,draftSession=draftSession,consumedRecording=sourceRecording);if(task.id>0 && t.due!=task.due) Accounts.cancelTask(context,task.id.toInt())}},if(task.id>0) ({action("مصوبه حذف شد",::discardEditor){store.deleteTask(task.id);Accounts.cancelTask(context,task.id.toInt())}}) else null,recordings=data.recordings+data.draftRecordings.filter{it.draftSession==draftSession},accepted=savedProposals.split(',').toSet(),recordingId=recordingForInput,refresh={revision++},message=::message,proposalSelected={proposalSource=it},initialSource=batchSource,batchChanged={batchSource=it},history=data.history.filter{it.taskId==task.id},feedback=editorFeedback,draftSession=draftSession,recordingUsed={sourceRecording=it},allTasks=data.tasks,followUps=data.followUps.filter{it.taskId==task.id},onFollowUp={text,onSaved->action("نتیجهٔ پیگیری ثبت شد",onSaved){store.addFollowUp(task.id,text)}},reschedule={t,rs,kind,reason->action("تغییر موعد ثبت شد",::discardEditor){store.saveTask(t,rs,kind,reason,draftSession,sourceRecording);Accounts.cancelTask(context,t.id.toInt())}})
         } }
         editMeeting?.let { id -> key(id,newMeetingTemplate) {
             val template=if(id==0L) newMeetingTemplate?.let{runCatching{MeetingCopies.decode(it)}.getOrNull()} else null
-            MeetingEditor(data.meetings.find{it.id==id} ?: template ?: Meeting(date=newMeetingDay),busy,{editMeeting=null;newMeetingTemplate=null;newMeetingStart=null},save={m->var saved=0L;action("جلسه ثبت شد",{editMeeting=null;newMeetingTemplate=null;newMeetingStart=null;selectedMeeting=saved}){saved=store.saveMeetingSeries(m)}},delete=if(id>0) ({deletingMeeting=id}) else null,feedback=editorFeedback,initialStart=if(id==0L) newMeetingStart else null,allMeetings=data.meetings,copied=template!=null)
+            MeetingEditor(data.meetings.find{it.id==id} ?: template ?: Meeting(date=newMeetingDay),busy,{editMeeting=null;newMeetingTemplate=null;newMeetingStart=null},save={m->var saved=0L;action("جلسه ثبت شد",{editMeeting=null;newMeetingTemplate=null;newMeetingStart=null;openMeeting(saved,meetingReturnPage)}){saved=store.saveMeetingSeries(m)}},delete=if(id>0) ({deletingMeeting=id}) else null,feedback=editorFeedback,initialStart=if(id==0L) newMeetingStart else null,allMeetings=data.meetings,copied=template!=null)
         } }
         deletingMeeting?.let { id ->
             val meeting=data.meetings.find{it.id==id}
@@ -301,6 +394,7 @@ class MainActivity : ComponentActivity() {
     val actionable=open.filter{it.status!=Status.REVIEW}
     val groups=buildList {
         if(role=="manager" && pending.isNotEmpty()) add(Triple("منتظر تأیید شما",pending,"review"))
+        if(role=="manager") add(Triple("درخواست‌های تمدید",open.filter(Presentation::pendingExtension),"extensions"))
         if(deputy) {add(Triple("امروز من",actionable.filter{it.due==today},"today"));add(Triple("معوق‌های من",actionable.filter{it.due<today},"late"))}
         else {add(Triple("معوق",actionable.filter{it.due<today},"late"));add(Triple("امروز",actionable.filter{it.due==today},"today"))}
         add(Triple("نزدیک سررسید",actionable.filter{it.due in today+1..today+3},"near"))
@@ -319,25 +413,33 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable fun TaskCard(t: Resolution,meeting: String?,today: Long,edit: ()->Unit,status: (Status)->Unit) {
-    val context=LocalContext.current;val deputy=OrgAccess.deputy(context)
+    val context=LocalContext.current
+    val role=OrgAccess.role(context)
     val expanded=rememberUserOptions().cards=="full"
     val late=t.due<today && t.status!=Status.DONE
     val date=Solar.parts(LocalDate.ofEpochDay(t.due)).let{"${it.day.fa()} ${Solar.months[it.month-1]}"}
+    val reviewExtension=role=="manager" && t.status!=Status.DONE && Presentation.pendingExtension(t)
+    val primary=Presentation.taskAction(role,t).takeUnless{reviewExtension}
     Surface(onClick=edit,modifier=Modifier.fillMaxWidth().testTag("task_card_${t.id}"),shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainerLow) {
-        Row(Modifier.padding(horizontal=4.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
-            Checkbox(checked=t.status==Status.DONE,enabled=!(deputy && t.status==Status.DONE),onCheckedChange={status(OrgAccess.targetStatus(context,t,if(it) Status.DONE else Status.WAITING))},modifier=Modifier.semantics{contentDescription="انجام مصوبه: ${t.title}"})
+        Row(Modifier.padding(start=12.dp,end=4.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.Top) {
             Column(Modifier.weight(1f).padding(vertical=2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                 Text(t.title,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis,textDecoration=if(t.status==Status.DONE) TextDecoration.LineThrough else null)
-                Text("${t.owner.ifBlank{"بدون مسئول"}} - ${if(t.due==today) "امروز" else date}${if(late) " - معوق" else ""}",style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis,color=if(late) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){TaskState(t);if(t.priority==Priority.URGENT) Text("فوری",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.error)}
+                Text(t.owner.ifBlank{"بدون مسئول"},style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text("سررسید: ${if(t.due==today) "امروز" else date}${if(late) " - معوق" else ""}",style=MaterialTheme.typography.bodySmall,color=if(late) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                TaskState(t)
+                if(t.priority==Priority.URGENT) Text("فوری",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.error)
                 if(expanded) {
                     if(t.description.isNotBlank()) Text(t.description,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                     if(!meeting.isNullOrBlank()) Text("جلسه: $meeting",style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                     if(t.priority!=Priority.NORMAL && t.priority!=Priority.URGENT) Text("اولویت: ${t.priority.label}",style=MaterialTheme.typography.labelSmall)
                 }
+                if(reviewExtension) FilledTonalButton(onClick=edit) {Text("بررسی تمدید")}
+                else if(primary!=null) FilledTonalButton(onClick={
+                    if(primary.second==Status.REVIEW || t.status==Status.REVIEW) edit() else status(primary.second)
+                }) {Text(if(role=="manager" && t.status==Status.REVIEW) "بررسی گزارش" else primary.first)}
             }
             PageActions("وضعیت و گزینه‌های ${t.title}",buildList {
-                OrgAccess.statuses(context,t).filter{it!=t.status}.forEach{state->add(PageAction(state.label,{status(state)}))}
+                OrgAccess.statuses(context,t).filter{it!=t.status && it!=primary?.second && it!=Status.REVIEW && t.status!=Status.REVIEW}.forEach{state->add(PageAction(state.label,{status(state)}))}
                 add(PageAction("جزئیات",edit))
             })
         }

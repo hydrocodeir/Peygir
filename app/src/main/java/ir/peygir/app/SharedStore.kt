@@ -79,6 +79,7 @@ internal class SharedStore(private val store: Store) {
                     p.put("meeting",if(c.isNull(c.getColumnIndexOrThrow("meeting_id"))) JSONObject.NULL else identity(db,"meeting",num("meeting_id")))
                     val times=db.rawQuery("SELECT at FROM reminders WHERE task_id=? ORDER BY at",arrayOf(id.toString())).use{r->JSONArray().also {a->while(r.moveToNext()) a.put(r.getLong(0))}}
                     p.put("created",num("created"));p.put("extension",str("extension")?.let{JSONObject(it)} ?: JSONObject.NULL);p.put("reminders",times);p.put("assignee",str("assignee") ?: JSONObject.NULL);p.put("submitted",num("submitted"));p.put("approved",num("approved"));p.put("approvedBy",str("approved_by") ?: JSONObject.NULL)
+                    str("review_note")?.let{p.put("reviewNote",it)}
                 }
                 "followup"->{p.put("task",identity(db,"task",num("task_id")));p.put("text",str("text"));p.put("created",num("created"))}
                 "history"->{p.put("task",identity(db,"task",num("task_id")));p.put("old",num("old_due"));p.put("new",num("new_due"));p.put("changed",num("changed_at"));p.put("kind",str("kind"));p.put("reason",str("reason"))}
@@ -102,6 +103,12 @@ internal class SharedStore(private val store: Store) {
                 if(kind=="task" && !raw.has("assignee")) raw.taskOrganization(Resolution())
                 // Creator is server-owned. Omit it on writes to remain compatible with pre-4.11 servers.
                 val outgoing=JSONObject(raw.toString()).apply{if(kind=="meeting") remove("creator")}
+                if(kind=="task" && outgoing.optString("reviewNote").isNotBlank()) {
+                    val note=outgoing.getString("reviewNote").trim().replace(Regex("\\s+")," ")
+                    val prefix=if(outgoing.optString("status")==Status.REVIEW.name) "گزارش انجام: " else "دلیل بازگشت: "
+                    val queued=db.rawQuery("SELECT 1 FROM follow_ups WHERE task_id=? AND text=? LIMIT 1",arrayOf(id.toString(),prefix+note)).use{it.moveToFirst()}
+                    if(queued) outgoing.put("reviewNoteAuditQueued",true)
+                }
                 val value=row[5] as String? ?: outgoing.toString()
                 val op=row[4] as String? ?: UUID.randomUUID().toString()
                 val base=row[6] as Long? ?: state.first

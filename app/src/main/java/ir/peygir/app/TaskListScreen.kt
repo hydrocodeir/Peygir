@@ -20,7 +20,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 
-internal val taskFilters=linkedMapOf("open" to "باز","today" to "امروز","all" to "همه","late" to "معوق","near" to "نزدیک سررسید","active" to "در حال انجام","review" to "منتظر تأیید","done" to "انجام‌شده")
+internal val taskFilters=linkedMapOf("open" to "باز","today" to "امروز","all" to "همه","late" to "معوق","near" to "نزدیک سررسید","active" to "در حال انجام","review" to "منتظر تأیید","extensions" to "درخواست تمدید","done" to "انجام‌شده")
 internal fun taskMatchesFilter(t: Resolution,today: Long,filter: String)=when(filter) {
     "open"->t.status!=Status.DONE
     "today"->t.status!=Status.DONE && t.due==today
@@ -29,9 +29,10 @@ internal fun taskMatchesFilter(t: Resolution,today: Long,filter: String)=when(fi
     "done"->t.status==Status.DONE
     "active"->t.status==Status.ACTIVE
     "review"->t.status==Status.REVIEW
+    "extensions"->t.status!=Status.DONE && Presentation.pendingExtension(t)
     else->true
 }
-@Composable fun TaskListScreen(data: Snapshot,today: Long,filter: String,setFilter: (String)->Unit,edit: (Resolution)->Unit,status: (Long,Status)->Unit) {
+@Composable fun TaskListScreen(data: Snapshot,today: Long,filter: String,setFilter: (String)->Unit,edit: (Resolution)->Unit,status: (Long,Status)->Unit,add: (() -> Unit)?=null) {
     var query by rememberSaveable {mutableStateOf("")};var search by rememberSaveable{mutableStateOf(false)}
     var menu by remember {mutableStateOf(false)}
     val role=OrgAccess.role(androidx.compose.ui.platform.LocalContext.current)
@@ -50,6 +51,11 @@ internal fun taskMatchesFilter(t: Resolution,today: Long,filter: String)=when(fi
             }
             CountLabel("مصوبات",tasks.size)
             IconButton(onClick={search=true}){Icon(Icons.Outlined.Search,"جست‌وجوی مصوبات")}
+        }
+        if(add!=null) FilledTonalButton(onClick=add,modifier=Modifier.padding(horizontal=12.dp)) {
+            Icon(Icons.Outlined.Add,null,Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("ثبت مصوبه")
         }
         LazyColumn(Modifier.weight(1f).testTag("task_list"),state=list,contentPadding=PaddingValues(12.dp,4.dp,12.dp,24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(tasks.isEmpty()) item{EmptyCard(Icons.Outlined.SearchOff,"مصوبه‌ای در این فهرست نیست","از فیلتر بالا، فهرست دیگری را انتخاب کنید.")}

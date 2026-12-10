@@ -79,6 +79,21 @@ class MeetingAlertsTest {
             store.deleteTask(task);store.deleteMeeting(meeting);Reminders.cancel(c)
         }} finally {TimeZone.setDefault(previousZone)}
     }
+    @Test fun snoozeIsSingleUseAndSchedulesTheSameMeetingAgain() {
+        store.saveMeeting(Meeting(title="جلسهٔ آنلاین",date=day.toEpochDay(),start=610,end=670,
+            location="https://meeting.example.test/room",alertMinutes=15))
+        MeetingAlerts.process(c,store,store.snapshot(),now)
+        val notice=manager.activeNotifications.single().notification
+        assertEquals(setOf("جزئیات جلسه","ورود به جلسه","۱۰ دقیقه دیگر"),notice.actions.map{it.title.toString()}.toSet())
+        val action=notice.actions.single{it.title.toString()=="۱۰ دقیقه دیگر"}
+        val intent=shadowOf(action.actionIntent).savedIntent
+        assertTrue(MeetingAlerts.snooze(c,intent,now))
+        assertFalse(MeetingAlerts.snooze(c,intent,now))
+        assertTrue(manager.activeNotifications.isEmpty())
+        assertEquals(now+600_000,MeetingAlerts.next(c,store,store.snapshot(),now))
+        MeetingAlerts.process(c,store,store.snapshot(),now+600_000)
+        assertEquals(1,manager.activeNotifications.size)
+    }
     @Test fun progressAlarmCanPrecedeBothMeetingAndManualReminderInEveryDeviceZone() {
         val previousZone=TimeZone.getDefault()
         try {for(zone in listOf("UTC","Asia/Tehran","America/New_York")) {

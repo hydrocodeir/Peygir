@@ -209,15 +209,9 @@ class VisualTest {
         compose.onNodeWithContentDescription("جست‌وجوی مصوبات").performClick()
         compose.onNodeWithTag("task_search_field").performTextInput("احمدی");capture("tasks-search-small")
     }
-    @Test fun rendersFirstRunPermissionStepsAndLoginWithoutCredentials() {
-        val c=RuntimeEnvironment.getApplication()
-        c.getSharedPreferences("first_run",0).edit().clear().commit()
-        org.robolectric.Shadows.shadowOf(c as Application).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(false)
-        compose.setContent{PeygirTheme("light"){FirstRunScreen(autoAsk=false){}}}
-        capture("first-run-notifications")
-        compose.onNodeWithTag("first_run_later").performClick();capture("first-run-exact-alarm")
-        compose.onNodeWithTag("first_run_later").performClick();capture("first-run-login")
+    @Test fun rendersFirstRunLoginWithoutCredentials() {
+        compose.setContent{PeygirTheme("light"){FirstRunScreen{}}}
+        capture("first-run-login")
     }
     @Test fun rendersCompanyCalendarAcrossModesAndPersianParticipantSearch() {
         val person=CompanyUser("deputy-test","علی احمدی — معاون مالی","deputy")
@@ -274,7 +268,7 @@ class VisualTest {
         compose.setContent {PeygirApp(initialSection=0,calendarClock={java.time.LocalDate.now().atTime(7,30)})}
         compose.waitUntil(15000) {compose.onAllNodesWithText("برای پیگیری").fetchSemanticsNodes().isNotEmpty()}
         capture("dashboard-light")
-        compose.onNodeWithText("مرور",useUnmergedTree=true).performClick()
+        compose.onNodeWithTag("main_tab_3").performClick()
         capture("review-light")
         compose.onNodeWithText("پیگیری",useUnmergedTree=true).performClick()
         compose.onNode(hasText("جلسات",substring=false) and hasClickAction()).performClick()

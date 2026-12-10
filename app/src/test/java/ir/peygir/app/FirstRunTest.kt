@@ -1,6 +1,5 @@
 package ir.peygir.app
 
-import android.app.AlarmManager
 import android.app.Application
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -54,30 +53,24 @@ class FirstRunTest {
         assertEquals("جلسهٔ قبلی",store.snapshot().meetings.single().title)
         assertTrue(c.getSharedPreferences("first_run",0).getBoolean("complete",false))
     }
-    @Test @Config(sdk=[35]) fun deniedPermissionsCanBeDeferredAndExactAccessUsesTheSystemScreenBeforeLogin() {
+    @Test @Config(sdk=[35]) fun freshLoginDoesNotAskForDeniedPermissions() {
         shadowOf(c as Application).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(false)
-        compose.setContent{PeygirTheme("light"){FirstRunScreen(autoAsk=false){}}}
-        compose.onNodeWithTag("first_run_permissions").assertIsDisplayed()
-        compose.onNodeWithTag("first_run_later").performClick()
-        compose.onNodeWithText("هشدارها و یادآوری‌های دقیق").assertExists()
-        compose.onNodeWithTag("first_run_allow").performClick()
+        compose.setContent{PeygirTheme("light"){FirstRunScreen{}}}
+        compose.onNodeWithTag("login_company").assertExists()
+        assertNull(shadowOf(compose.activity).lastRequestedPermission)
+        assertNull(shadowOf(compose.activity).nextStartedActivity)
+    }
+    @Test @Config(sdk=[35]) fun reminderControlsExposeAccessWithoutAutomaticallyRequestingIt() {
+        shadowOf(c as Application).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(compose.activity).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        compose.setContent{PeygirTheme("light"){ReminderAccessActions()}}
+        assertNull(shadowOf(compose.activity).lastRequestedPermission)
+        compose.onNodeWithText("فعال‌سازی اعلان یادآوری").assertIsDisplayed()
+        compose.onNodeWithText("فعال‌سازی یادآوری در ساعت دقیق").performClick()
         val request=shadowOf(compose.activity).nextStartedActivity
         assertEquals(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,request.action)
         assertEquals("package:${c.packageName}",request.data.toString())
-        compose.onNodeWithTag("first_run_later").performClick()
-        compose.onNodeWithText("نام کاربری").assertExists()
-        assertEquals(FirstRun.LOGIN,FirstRun.stage(c))
-    }
-    @Test @Config(sdk=[35]) fun firstNotificationRequestUsesRuntimePermissionAndDoesNotRepeatAfterRecomposition() {
-        shadowOf(c as Application).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(false)
-        val generation=androidx.compose.runtime.mutableStateOf(0)
-        compose.setContent{PeygirTheme("light"){androidx.compose.runtime.key(generation.value){FirstRunScreen{}}}}
-        compose.waitForIdle()
-        val first=shadowOf(compose.activity).lastRequestedPermission
-        assertNotNull(first);assertTrue(first.requestedPermissions.contains(android.Manifest.permission.POST_NOTIFICATIONS));assertTrue(FirstRun.asked(c))
-        compose.runOnIdle{generation.value++};compose.waitForIdle()
-        assertSame(first,shadowOf(compose.activity).lastRequestedPermission)
     }
 }

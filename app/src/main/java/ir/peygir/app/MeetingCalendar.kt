@@ -74,7 +74,11 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
                 }
             }
             IconButton(onClick={searchOpen=true},modifier=Modifier.testTag("meeting_search_button")){Icon(Icons.Outlined.Search,"جست‌وجوی جلسات")}
-            if(!deputy) IconButton(onClick={add(day)}){Icon(Icons.Outlined.Add,"جلسهٔ تازه")}
+        }
+        if(!deputy) FilledTonalButton(onClick={add(day)},modifier=Modifier.padding(horizontal=16.dp).testTag("meeting_new")) {
+            Icon(Icons.Outlined.Add,null,Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("جلسهٔ جدید")
         }
         run {
             // Like daily review, the header stays still and only the day's meeting list turns.
@@ -88,6 +92,33 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
                 HorizontalDivider(Modifier.padding(horizontal=16.dp))
             }
             if(daily) {
+                if(mode=="DAY") {
+                    val agenda=remember(data.meetings,day){data.meetings.filter{it.date==day}.sortedWith(MeetingSchedule.order)}
+                    var showAgenda by rememberSaveable {mutableStateOf(false)}
+                    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp).testTag("meeting_day_agenda")) {
+                        if(agenda.isEmpty()) Text(if(day==LocalDate.now().toEpochDay()) "برای امروز جلسه‌ای ثبت نشده" else "برای این روز جلسه‌ای ثبت نشده",style=MaterialTheme.typography.bodyMedium)
+                        else {
+                            agenda.take(2).forEach { meeting->
+                                TextButton(onClick={open(meeting.id)}) {
+                                    Text("${meeting.clockLabel()}  ${if(meeting.reserved) "رزرو: " else ""}${meeting.title}",maxLines=2,overflow=TextOverflow.Ellipsis)
+                                }
+                            }
+                            if(agenda.size>2) TextButton(onClick={showAgenda=true}) {
+                                CountLabel("همهٔ جلسات این روز",agenda.size)
+                            }
+                        }
+                    }
+                    if(showAgenda) AlertDialog(
+                        onDismissRequest={showAgenda=false},
+                        title={Text("جلسات این روز")},
+                        text={LazyColumn(Modifier.heightIn(max=400.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            items(agenda,key={it.id}) {meeting->
+                                MeetingCalendarCard(meeting,data,users,deputy,{id->showAgenda=false;open(id)},null,showDate=false)
+                            }
+                        }},
+                        confirmButton={TextButton(onClick={showAgenda=false}) {Text("بستن")}},
+                    )
+                }
                 key(mode) {MeetingTimePages(data,mode,day,navigation,{day=it},::go,open,creator,::pickStart,active,focusVersion,clock)}
             } else {
                 val pageDay=day
@@ -132,7 +163,7 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
     EmptyCard(Icons.Outlined.Event,"جلسه‌ای در این بازه نیست",if(deputy) "دعوت‌های شما پس از همگام‌سازی اینجا دیده می‌شوند." else "برنامهٔ جلسه را با زمان و شرکت‌کنندگان ثبت کنید.",if(deputy) null else "ثبت جلسه",add)
 }
 
-@Composable private fun MeetingCalendarCard(m: Meeting,data: Snapshot,users: List<CompanyUser>,deputy: Boolean,open: (Long)->Unit,delete: ((Long)->Unit)?,showDate: Boolean=true) {
+@Composable internal fun MeetingCalendarCard(m: Meeting,data: Snapshot,users: List<CompanyUser>,deputy: Boolean,open: (Long)->Unit,delete: ((Long)->Unit)?,showDate: Boolean=true) {
     val expanded=rememberUserOptions().cards=="full"
     OutlinedCard(onClick={open(m.id)},colors=CardDefaults.outlinedCardColors(containerColor=if(m.reserved) ReservationColors.background else MaterialTheme.colorScheme.surface,contentColor=if(m.reserved) ReservationColors.ink else MaterialTheme.colorScheme.onSurface),shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth().testTag("meeting_card_${m.id}")) {
         Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {

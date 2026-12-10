@@ -42,11 +42,12 @@ async function data(page) {
   });
 }
 async function closeTop(page) {
-  await page
-    .locator("dialog[open]")
-    .last()
+  const dialogs = page.locator("dialog[open]");
+  const count = await dialogs.count();
+  await dialogs.last()
     .getByRole("button", { name: "بستن", exact: true })
     .click();
+  await expect(dialogs).toHaveCount(count - 1);
 }
 async function openTasks(page) {
   await page
@@ -54,6 +55,43 @@ async function openTasks(page) {
     .getByRole("button", { name: "مصوبات", exact: true })
     .click();
 }
+async function openMeetings(page) {
+  await page.locator("nav").getByRole("button", { name: "جلسات", exact: true }).click();
+}
+async function filterTasks(page, value) {
+  await page.getByRole("button", { name: "فیلترهای بیشتر" }).click();
+  await page.getByLabel("فیلتر مصوبات", { exact: true }).selectOption(value);
+}
+
+test("today leads to a short editor and browser back preserves the filtered list", async ({ page }) => {
+  await page.goto("/health");
+  await login(page);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await expect(page.getByRole("heading", { name: "امروز", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "جلسهٔ بعدی" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "مصوبات نیازمند اقدام" })).toBeVisible();
+  await expect(page.locator("nav .tab")).toHaveText(["امروز", "جلسات", "مصوبات", /پیگیری/]);
+  await openTasks(page);
+  await page.getByRole("button", { name: "مصوبهٔ جدید" }).click();
+  const form = page.locator("dialog[open]");
+  for (const label of ["عنوان", "مسئول انجام", "سررسید"])
+    await expect(form.getByText(label, { exact: true }).first()).toBeVisible();
+  await expect(form.getByLabel("شرح", { exact: true })).toBeHidden();
+  await form.locator("summary").filter({ hasText: "جزئیات مصوبه" }).click();
+  await expect(form.getByLabel("شرح", { exact: true })).toBeVisible();
+  await closeTop(page);
+  await page.getByRole("button", { name: "معوق", exact: true }).click();
+  const card = page.locator(".task-card .task-body").nth(4);
+  await card.scrollIntoViewIfNeeded();
+  const scroll = await page.evaluate(() => scrollY);
+  await card.click();
+  await expect(page.locator("dialog[open]")).toHaveCount(1);
+  await page.evaluate(() => history.back());
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await expect(page).toHaveURL(/\/app\/$/);
+  await expect(page.getByRole("button", { name: "معوق", exact: true })).toHaveAttribute("aria-pressed", "true");
+  expect(await page.evaluate(() => scrollY)).toBe(scroll);
+});
 
 test("settings save progress switches and a custom percentage, and expose in-app web updates", async ({
   page,
@@ -97,6 +135,7 @@ test("direct meeting search shows dates, people and actions without opening a se
   page,
 }) => {
   await login(page);
+  await openMeetings(page);
   await page
     .getByRole("searchbox", { name: "جست‌وجوی مستقیم جلسات" })
     .fill("جلسه 200");
@@ -146,7 +185,7 @@ test("workspace keeps detailed cards and visible form fields accessible on deskt
     await expect(
       page.locator("dialog").getByLabel(label, { exact: true }),
     ).toBeVisible();
-  await expect(page.locator("dialog details")).toHaveCount(0);
+  await expect(page.locator("dialog details").filter({ hasText: "یادآوری‌ها" })).not.toHaveAttribute("open", "");
   await closeTop(page);
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   for (const [width, height] of [
@@ -155,10 +194,7 @@ test("workspace keeps detailed cards and visible form fields accessible on deskt
     [768, 1024],
   ]) {
     await page.setViewportSize({ width, height });
-    await expect(page.locator(".metric-card").first()).toHaveCSS(
-      "background-color",
-      "rgb(28, 30, 43)",
-    );
+    await expect(page.locator(".workspace-stats")).toBeHidden();
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -173,9 +209,10 @@ test("workspace keeps detailed cards and visible form fields accessible on deskt
 test("chief approves an extension directly from its card while a rejection action is also visible", async ({
   page,
   request,
+  baseURL,
 }, info) => {
   test.setTimeout(90000);
-  const origin = "http://127.0.0.1:18748",
+  const origin = new URL(baseURL).origin,
     loginApi = async (username) => {
       const r = await request.post("/app/api/login", {
         headers: { origin },
@@ -250,7 +287,7 @@ test("chief approves an extension directly from its card while a rejection actio
   ]);
   await login(page);
   await openTasks(page);
-  await page.locator("[name=filter]").selectOption("extensions");
+  await filterTasks(page, "extensions");
   await page
     .getByRole("searchbox", { name: "جست‌وجوی مستقیم مصوبات" })
     .fill(title);
@@ -278,10 +315,12 @@ test("reservation checkbox produces yellow calendar events and prevents resoluti
   page,
 }, info) => {
   await login(page);
+  await openMeetings(page);
   await page.getByRole("button", { name: "جلسهٔ جدید", exact: true }).click();
   const form = page.locator("dialog").last(),
     title = "رزرو آزمایشی " + info.project.name;
   await form.locator("[name=title]").fill(title);
+  await form.locator("summary").filter({ hasText: "رزرو جلسه" }).click();
   await form.getByLabel("ثبت به‌صورت رزرو", { exact: true }).check();
   await form
     .locator(".dialog-header")
@@ -321,8 +360,9 @@ test("reservation checkbox produces yellow calendar events and prevents resoluti
 test("assignee can report progress and request extension without changing the current due", async ({
   page,
   request,
+  baseURL,
 }, info) => {
-  const origin = "http://127.0.0.1:18748";
+  const origin = new URL(baseURL).origin;
   const session = await (
     await request.post("/app/api/login", {
       headers: { origin },
@@ -375,7 +415,7 @@ test("assignee can report progress and request extension without changing the cu
   expect(created.ok()).toBe(true);
   await login(page, "company-x", "user2");
   await openTasks(page);
-  await page.locator("[name=filter]").selectOption("WAITING");
+  await filterTasks(page, "WAITING");
   const snapshot = (await data(page))[0],
     original = snapshot.records.find((r) => r.id === recordId);
   await page
@@ -426,6 +466,7 @@ test("700 records, compact lists, Persian calendar, participant suggestions reop
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await login(page);
+  await openMeetings(page);
   await expect(
     page.getByRole("button", { name: "روزانه", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
@@ -467,7 +508,7 @@ test("700 records, compact lists, Persian calendar, participant suggestions reop
   await closeTop(page);
   await openTasks(page);
   expect(await page.locator(".task-card").count()).toBeLessThanOrEqual(100);
-  await page.locator("[name=filter]").selectOption("all");
+  await filterTasks(page, "all");
   await page
     .getByRole("searchbox", { name: "جست‌وجوی مستقیم مصوبات" })
     .fill("مصوبه 500");
@@ -518,6 +559,7 @@ test("offline creation survives reload, reconnects once and never caches account
       .getByRole("button", { name: "ثبت", exact: true })
       .click();
     await expect.poll(async () => (await data(page))[0].drafts.length).toBe(1);
+    await expect(page.getByText("روی این دستگاه ذخیره شد؛ پس از اتصال همگام می‌شود")).toBeVisible();
     await page.reload();
     await expect(
       page.getByRole("button", { name: "انتخاب شرکت و حساب" }),
@@ -527,6 +569,9 @@ test("offline creation survives reload, reconnects once and never caches account
         (r) => r.payload.title === offlineTitle,
       ),
     ).toBe(true);
+    await page.getByRole("button", { name: "وضعیت همگام‌سازی" }).click();
+    await expect(page.locator("#sync-overview-status")).toContainText("۱ تغییر در انتظار ارسال");
+    await closeTop(page);
   } finally {
     if (browserName === "webkit")
       await request.post("/__test/network", { data: { offline: false } });
@@ -536,6 +581,7 @@ test("offline creation survives reload, reconnects once and never caches account
     .getByRole("button", { name: "به‌روزرسانی اتصال و اطلاعات" })
     .click();
   await expect.poll(async () => (await data(page))[0].drafts.length).toBe(0);
+  await expect(page.getByText("همگام شد", { exact: true })).toBeVisible();
   const rows = (await data(page))[0].records.filter(
     (r) => r.payload.title === offlineTitle,
   );
@@ -602,7 +648,7 @@ test("deputy sees only personal records and submits completion with one follow-u
     page.getByRole("button", { name: "جلسهٔ جدید", exact: true }),
   ).toHaveCount(0);
   await openTasks(page);
-  await page.locator("[name=filter]").selectOption("WAITING");
+  await filterTasks(page, "WAITING");
   const card = page.locator(".task-card").first();
   await card.locator(".task-body").click();
   await page
@@ -619,12 +665,17 @@ test("deputy sees only personal records and submits completion with one follow-u
     .locator("dialog")
     .getByRole("button", { name: "ارسال برای تأیید", exact: true })
     .click();
+  await page.locator("dialog[open]").last().getByLabel("چه کاری انجام شد؟", { exact: true })
+    .fill("کار کامل شد و نتیجه تحویل داده شد");
   await page
     .locator("dialog")
     .last()
     .getByRole("button", { name: "ارسال برای تأیید", exact: true })
     .click();
   await expect.poll(async () => (await data(page))[0].drafts.length).toBe(0);
+  await expect.poll(async () => (await data(page))[0].records
+    .some((r) => r.kind === "task" && r.payload.status === "REVIEW" &&
+      r.payload.reviewNote === "کار کامل شد و نتیجه تحویل داده شد")).toBe(true);
 });
 test("IndexedDB operations retain IDs on retry, preserve in-flight edits and revoke children", async ({
   page,

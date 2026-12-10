@@ -8,10 +8,13 @@ const state = {
   profile: null,
   records: [],
   drafts: [],
-  tab: "meetings",
+  tab: "today",
   day: C.today(),
+  reviewDay: C.today(),
   mode: "day",
+  dailyReview: false,
   filter: "open",
+  moreFilters: false,
   query: "",
   meetingQuery: "",
   limit: 50,
@@ -26,8 +29,11 @@ let timer,
   renderGeneration = 0,
   scrollKey = "",
   registration,
-  authGeneration = 0;
+  authGeneration = 0,
+  leavingDialogHistory = null;
+const awaitingSync = new Set();
 const uuid = () => crypto.randomUUID();
+const dialogHistoryToken = uuid();
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -266,7 +272,15 @@ function modal(title, { sheet = false, save = null, saveText = "ثبت" } = {}) 
   let resolve;
   const done = new Promise((r) => (resolve = r)),
     close = () => {
-      if (d.open) d.close();
+      if (!d.open) return;
+      if (
+        dialogs.querySelectorAll("dialog[open]").length === 1 &&
+        history.state?.peygirDialog === dialogHistoryToken &&
+        !leavingDialogHistory
+      ) {
+        leavingDialogHistory = d;
+        history.back();
+      } else d.close();
     };
   const header = el(
     "div",
@@ -300,14 +314,42 @@ function modal(title, { sheet = false, save = null, saveText = "ثبت" } = {}) 
   d.append(el("div", { class: "dialog-layout" }, header, body));
   body.append(error);
   dialogs.append(d);
+  d.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
   d.addEventListener("close", () => {
     d.remove();
     resolve();
-    if (!dialogs.querySelector("dialog[open]")) render();
+    if (!dialogs.querySelector("dialog[open]")) {
+      if (history.state?.peygirDialog === dialogHistoryToken && !leavingDialogHistory) {
+        leavingDialogHistory = d;
+        history.back();
+      }
+      render();
+    }
   });
   d.showModal();
+  markDialogHistory();
   return { d, body, header, error, close, done, saveButton };
 }
+function markDialogHistory() {
+  if (history.state?.peygirDialog !== dialogHistoryToken)
+    history.pushState({ ...history.state, peygirDialog: dialogHistoryToken }, "");
+}
+window.addEventListener("popstate", () => {
+  if (leavingDialogHistory) {
+    const closing = leavingDialogHistory;
+    leavingDialogHistory = null;
+    if (closing.open) closing.close();
+    if (dialogs.querySelector("dialog[open]")) markDialogHistory();
+    return;
+  }
+  const open = dialogs.querySelectorAll("dialog[open]");
+  if (history.state?.peygirDialog === dialogHistoryToken || !open.length) return;
+  open[open.length - 1].close();
+  if (open.length > 1) markDialogHistory();
+});
 async function confirm(title, text, yes = "تأیید") {
   let answer = false;
   const m = modal(title);
@@ -335,6 +377,11 @@ const details = (...children) =>
     "details",
     {},
     el("summary", {}, "جزئیات بیشتر"),
+    el("div", {}, ...children),
+  );
+const editorOptions = (label, open, ...children) =>
+  el("details", { class: "editor-options", open: open ? "" : null },
+    el("summary", {}, label),
     el("div", {}, ...children),
   );
 const empty = (text, action = null) =>
@@ -376,6 +423,8 @@ async function load() {
     const data = await S.snapshot(state.profile.id);
     state.records = data.records;
     state.drafts = data.drafts;
+    if (data.drafts.some((draft) => !draft.conflict))
+      awaitingSync.add(state.profile.id);
   } else {
     state.records = [];
     state.drafts = [];
@@ -386,7 +435,12 @@ async function activate(profile) {
   state.profile = profile;
   state.limit = 50;
   state.query = "";
+  state.meetingQuery = "";
+  state.filter = "open";
+  state.moreFilters = false;
+  state.dailyReview = false;
   state.day = C.today();
+  state.reviewDay = state.day;
   scrollKey = "";
   await S.meta("active", profile.id);
   await load();
@@ -430,6 +484,8 @@ async function refresh() {
   state.backoff = error ? Math.min(state.backoff + 1, 5) : 0;
   await load();
   render();
+  if (state.profile && !state.profile.expired && !state.profile.error && !state.drafts.length &&
+      awaitingSync.delete(state.profile.id)) toast("همگام شد");
   const delay = refreshRequested
     ? 0
     : error
@@ -440,6 +496,13 @@ async function refresh() {
 }
 function renderStatus() {
   const n = document.querySelector("#connection");
+  const label = state.profile?.expired ? "ورود دوباره لازم است"
+    : !navigator.onLine ? "آفلاین"
+    : state.busy ? "در حال همگام‌سازی"
+    : state.profile?.error ? "اتصال برقرار نشد"
+    : state.drafts.length ? "در انتظار ارسال"
+    : state.profile?.lastSync ? "همگام"
+    : "در انتظار اتصال";
   if (n)
     n.replaceChildren(
       el("span", {
@@ -449,33 +512,54 @@ function renderStatus() {
             ? " connected"
             : ""),
       }),
-      state.busy
-        ? "در حال به‌روزرسانی"
-        : !navigator.onLine
-          ? "بدون اینترنت"
-          : state.profile?.expired
-            ? "ورود دوباره لازم است"
-            : state.profile?.error
-              ? "قطع - تلاش دوباره"
-              : state.profile?.lastSync
-                ? "متصل"
-                : "در حال اتصال",
+      label,
     );
+  const summary = document.querySelector("#sync-overview-status");
+  if (summary) {
+    const conflicts = state.drafts.filter((draft) => draft.conflict).length;
+    summary.replaceChildren(
+      el("strong", {}, label),
+      el("p", {}, C.fa(state.drafts.length - conflicts) + " تغییر در انتظار ارسال"),
+      conflicts ? el("p", {}, C.fa(conflicts) + " تغییر نیازمند بررسی") : null,
+      state.profile?.lastSync ? el("p", {}, "آخرین همگام‌سازی " +
+        C.label(C.today(state.profile.lastSync)) + "، " + C.time(C.nowMinute(state.profile.lastSync))) : null,
+    );
+    const retry = document.querySelector("#sync-retry");
+    if (retry) {
+      retry.textContent = state.profile?.expired ? "ورود دوباره" : "همگام‌سازی اکنون";
+      retry.disabled = !state.profile?.expired && (state.busy || !navigator.onLine);
+    }
+  }
+}
+function syncOverview() {
+  const p = state.profile;
+  if (!p) return;
+  const m = modal("همگام‌سازی این شرکت");
+  m.body.append(
+    el("div", { id: "sync-overview-status", role: "status" }),
+    el("div", { class: "row wrap" },
+      button("همگام‌سازی اکنون", () => {
+        if (state.profile?.expired) { m.close(); loginDialog(state.profile); }
+        else refresh();
+      }, "primary", { id: "sync-retry" }),
+      state.drafts.some((draft) => draft.conflict)
+        ? button("بررسی تغییرهای هم‌زمان", () => {m.close();conflictDialog();}, "outline")
+        : null,
+    ),
+  );
+  renderStatus();
 }
 async function saveChanges(changes) {
   if (!state.profile || state.profile.expired)
     throw new Error("ابتدا دوباره وارد حساب شوید");
   await S.queueChanges(state.profile.id, changes);
+  awaitingSync.add(state.profile.id);
   if (state.busy) refreshRequested = true;
   await load();
   render();
   if (state.busy) refreshRequested = true;
   else schedule(0);
-  toast(
-    navigator.onLine
-      ? "ثبت شد - در حال همگام‌سازی"
-      : "روی این گوشی ثبت شد - پس از اتصال ارسال می‌شود",
-  );
+  toast("روی این دستگاه ذخیره شد؛ پس از اتصال همگام می‌شود");
 }
 const changeRecord = (r, payload) =>
   saveChanges([{ id: r.id, kind: r.kind, payload, base: r }]);
@@ -500,8 +584,7 @@ function render() {
     today = C.today(),
     all = tasks(),
     open = all.filter((r) => r.payload.status !== "DONE"),
-    pending = all.filter((r) => r.payload.status === "REVIEW"),
-    extensions = open.filter((r) => r.payload.extension?.status === "PENDING");
+    pendingCount = p.role === "manager" ? open.filter(needsDecision).length : 0;
   const labels = {
     meetings: [
       "برنامهٔ جلسات",
@@ -509,21 +592,16 @@ function render() {
     ],
     tasks: ["مصوبات و کارها", "مسئول، مهلت و آخرین وضعیت هر کار را دنبال کنید"],
     followup: ["میز پیگیری", "کارهای نیازمند توجه و درخواست‌های منتظر بررسی"],
-    review: ["مرور روزانه", "برنامهٔ تحویل کارها را روز به روز بررسی کنید"],
+    today: ["امروز", ""],
   };
   const header = el(
     "header",
     { class: "app-header" },
-    button(
-      el(
-        "div",
-        {},
-        el("div", { class: "name" }, p.companyName || p.company, icon("next")),
-        el("div", { class: "connection", id: "connection" }),
-      ),
-      accountPicker,
-      "company-button",
-      { "aria-label": "انتخاب شرکت و حساب" },
+    el("div", { class: "company-heading" },
+      button(el("span", { class: "name" }, p.companyName || p.company, icon("next")),
+        accountPicker, "company-button", { "aria-label": "انتخاب شرکت و حساب" }),
+      button(el("span", { class: "connection", id: "connection", role: "status" }),
+        syncOverview, "quiet sync-status-button", { "aria-label": "وضعیت همگام‌سازی" }),
     ),
     el(
       "div",
@@ -538,34 +616,33 @@ function render() {
     "nav",
     { class: "tabs", "aria-label": "بخش‌های برنامه" },
     [
+      ["today", "امروز", "clock"],
       ["meetings", "جلسات", "calendar"],
-      ["followup", "پیگیری", "dashboard"],
       ["tasks", "مصوبات", "tasks"],
-      ["review", "مرور", "clock"],
+      ["followup", "پیگیری", "dashboard"],
     ].map(([id, text, name]) =>
       button(
         [
           el("span", { class: "tab-icon" }, icon(name)),
           el("span", {}, text),
-          id === "followup" && pending.length + extensions.length > 0
+          id === "followup" && pendingCount > 0
             ? el(
                 "span",
                 { class: "nav-count", id: "pending-nav-count" },
-                C.fa(pending.length + extensions.length),
+                C.fa(pendingCount),
               )
             : null,
         ],
         () => {
+          if (id === "today" && state.tab !== "today") state.dailyReview = false;
           state.tab = id;
-          state.query = "";
-          state.limit = 50;
           render();
         },
         "tab",
         {
           "aria-label": text,
           "aria-describedby":
-            id === "followup" && pending.length + extensions.length > 0
+            id === "followup" && pendingCount > 0
               ? "pending-nav-count"
               : null,
           "aria-current": state.tab === id ? "page" : null,
@@ -606,7 +683,7 @@ function render() {
       el("div", {}, el("strong", {}, p.name), el("small", {}, C.roles[p.role])),
     ),
   );
-  const main = el("main", { id: "main", tabindex: "-1" }),
+  const main = el("main", { id: "main", tabindex: "-1", "data-tab": state.tab }),
     workspace = el("div", { class: "workspace" }, header),
     shell = el("div", { class: "app-shell" }, sidebar, workspace);
   if (p.expired)
@@ -622,11 +699,12 @@ function render() {
       el(
         "div",
         { class: "banner" },
-        button(["در انتظار ارسال", badge(state.drafts.length)], () =>
-          state.drafts.some((d) => d.conflict) ? conflictDialog() : refresh(),
-        ),
+        button([state.drafts.some((d) => d.conflict) ? "تغییرهای نیازمند بررسی" : "در انتظار ارسال", badge(state.drafts.length)], syncOverview),
       ),
     );
+  if (registration?.waiting)
+    workspace.append(el("div", { class: "banner" },
+      button("نسخهٔ جدید وب آماده است", showWebUpdate, "tonal")));
   workspace.append(main);
   main.append(
     el(
@@ -645,10 +723,10 @@ function render() {
                 ? "مصوبات"
                 : state.tab === "followup"
                   ? "پیگیری"
-                  : "مرور"),
+                  : "امروز"),
         ),
         el("h1", {}, labels[state.tab][0]),
-        el("p", {}, labels[state.tab][1]),
+        labels[state.tab][1] ? el("p", {}, labels[state.tab][1]) : null,
       ),
       el("div", { class: "today-stamp" }, icon("calendar"), C.label(today)),
     ),
@@ -676,7 +754,7 @@ function render() {
     p.role === "manager"
       ? [
           "منتظر تأیید شما",
-          pending.length + extensions.length,
+          pendingCount,
           "check",
           "amber",
           () => {
@@ -692,7 +770,7 @@ function render() {
           () => goTasks("today"),
         ],
   ];
-  main.append(
+  if (state.tab !== "today") main.append(
     el(
       "div",
       { class: "workspace-stats" },
@@ -718,7 +796,7 @@ function render() {
   ({
     meetings: renderMeetings,
     tasks: renderTasks,
-    review: renderReview,
+    today: renderReview,
     followup: renderFollowup,
   })[state.tab](main);
   if (searchName) {
@@ -731,43 +809,29 @@ function render() {
     }
   }
 }
-function dateNav() {
+function dateNav(review = false) {
+  const key = review ? "reviewDay" : "day",
+    day = state[key],
+    move = (value) => {
+      state[key] = value;
+      if (!review) scrollKey = "";
+      render();
+    };
   return el(
     "div",
     { class: "date-nav" },
-    ib("next", "روز یا دورهٔ قبل", () => {
-      state.day =
-        state.mode === "month" && state.tab === "meetings"
-          ? C.previousMonth(state.day)
-          : state.day -
-            (state.mode === "week" && state.tab === "meetings" ? 7 : 1);
-      scrollKey = "";
-      render();
-    }),
+    ib("next", "روز یا دورهٔ قبل", () =>
+      move(!review && state.mode === "month" ? C.previousMonth(day) :
+        day - (!review && state.mode === "week" ? 7 : 1))),
     button(
-      C.label(state.day),
-      () =>
-        datePicker(state.day, (day) => {
-          state.day = day;
-          scrollKey = "";
-          render();
-        }),
+      C.label(day),
+      () => datePicker(day, move),
       "date-label",
     ),
-    ib("back", "روز یا دورهٔ بعد", () => {
-      state.day =
-        state.mode === "month" && state.tab === "meetings"
-          ? C.nextMonth(state.day)
-          : state.day +
-            (state.mode === "week" && state.tab === "meetings" ? 7 : 1);
-      scrollKey = "";
-      render();
-    }),
-    button("امروز", () => {
-      state.day = C.today();
-      scrollKey = "";
-      render();
-    }),
+    ib("back", "روز یا دورهٔ بعد", () =>
+      move(!review && state.mode === "month" ? C.nextMonth(day) :
+        day + (!review && state.mode === "week" ? 7 : 1))),
+    button("امروز", () => move(C.today())),
   );
 }
 function swipe(node, fn) {
@@ -916,8 +980,13 @@ function renderMeetings(main) {
     ),
   );
   agenda.append(...dayRows.map(meetingCard));
-  if (!dayRows.length) agenda.append(empty("برای این روز جلسه‌ای ندارید"));
-  const layout = el("div", { class: "calendar-layout" }, calendar, agenda);
+  if (!dayRows.length) agenda.append(empty(
+    state.day === C.today() ? "برای امروز جلسه‌ای ثبت نشده" : "برای این روز جلسه‌ای ثبت نشده",
+    C.admin(state.profile)
+      ? actionButton("plus", "ثبت جلسه برای این روز", () => meetingForm(null, state.day))
+      : null,
+  ));
+  const layout = el("div", { class: "calendar-layout", "data-mode": state.mode }, calendar, agenda);
   main.append(layout);
   main = calendar;
   if (state.mode === "month") {
@@ -1168,7 +1237,9 @@ function taskCard(r) {
     late = p.due < C.today() && p.status !== "DONE",
     meeting = meetings().find((m) => m.id === p.meeting),
     note = related("followup", r.id)[0],
-    pending = p.extension?.status === "PENDING";
+    pending = p.extension?.status === "PENDING",
+    reviewPending = pending && state.profile.role === "manager" && p.status !== "DONE",
+    quickProgress = !reviewPending && state.profile.role === "deputy" && p.status === "ACTIVE";
   const due = C.officeAt(p.due + 1, 0),
     elapsed =
       p.created > 0 && due > p.created
@@ -1276,8 +1347,7 @@ function taskCard(r) {
     el(
       "div",
       { class: "card-actions" },
-      pending &&
-        state.profile.role === "manager" &&
+      reviewPending &&
         !["DONE", "REVIEW"].includes(p.status)
         ? [
             actionButton(
@@ -1293,17 +1363,20 @@ function taskCard(r) {
               "danger",
             ),
           ]
-        : null,
-      action
+        : reviewPending
+          ? actionButton("check", "بررسی تمدید", () => taskDetail(r), "task-state tonal")
+          : null,
+      action && !reviewPending
         ? actionButton(
             "check",
-            action[0],
-            () => taskAction(r),
-            "task-state tonal",
-            { "aria-label": action[0] + " - " + p.title },
+            p.status === "REVIEW" ? "بررسی گزارش" : action[0],
+            () => p.status === "REVIEW" ? taskDetail(r) : taskAction(r),
+            quickProgress ? "quiet" : "task-state tonal",
+            { "aria-label": (p.status === "REVIEW" ? "بررسی گزارش" : action[0]) + " - " + p.title },
           )
         : null,
-      actionButton("note", "پیگیری", () => quickReport(r), "quiet"),
+      actionButton("note", quickProgress ? "ثبت گزارش" : "پیگیری",
+        () => quickReport(r), quickProgress ? "task-state tonal" : "quiet"),
       C.admin(state.profile)
         ? actionButton("edit", "ویرایش", () => taskForm(r), "quiet")
         : null,
@@ -1352,6 +1425,7 @@ function renderTasks(main) {
   filter.addEventListener("change", () => {
     state.filter = filter.value;
     state.limit = 50;
+    state.moreFilters = false;
     render();
   });
   const q = input("taskQuery", state.query, {
@@ -1398,21 +1472,27 @@ function renderTasks(main) {
   const chips = el(
     "div",
     { class: "filter-chips", "aria-label": "فیلترهای سریع مصوبات" },
-    ["open", "today", "late", "REVIEW", "extensions", "DONE", "all"].map((f) =>
+    ["open", "today", "late"].map((f) =>
       button(
-        [
-          C.filters[f],
-          badge(tasks().filter((r) => C.filterTask(r.payload, f)).length),
-        ],
+        C.filters[f],
         () => {
           state.filter = f;
           state.limit = 50;
+          state.moreFilters = false;
           render();
         },
         "filter-chip",
         { "aria-pressed": String(state.filter === f) },
       ),
     ),
+    button(state.moreFilters ? "بستن فیلترها" : "فیلترهای بیشتر", () => {
+      state.moreFilters = !state.moreFilters;
+      render();
+      root.querySelector("[aria-controls=task-extra-filters]")?.focus({ preventScroll: true });
+    }, "filter-chip", {
+      "aria-expanded": String(state.moreFilters),
+      "aria-controls": "task-extra-filters",
+    }),
   );
   main.append(
     el(
@@ -1422,17 +1502,20 @@ function renderTasks(main) {
         "div",
         { class: "toolbar" },
         el("div", { class: "inline-search" }, icon("search"), q),
-        filter,
         C.admin(state.profile)
-          ? actionButton("plus", "مصوبهٔ جدید", () => taskForm(), "primary")
+          ? actionButton("plus", "مصوبهٔ جدید", () => taskForm(null, null, C.today()), "primary")
           : null,
       ),
       chips,
+      el("div", { id: "task-extra-filters", hidden: !state.moreFilters },
+        field("فیلتر مصوبات", filter)),
       el(
         "div",
         { class: "list-caption" },
         count,
-        el("span", {}, "برای هر مصوبه، وضعیت و اقدام بعدی را همین‌جا ببینید"),
+        !["open", "today", "late"].includes(state.filter)
+          ? el("span", {}, C.filters[state.filter])
+          : null,
       ),
     ),
     body,
@@ -1484,9 +1567,53 @@ function renderFollowup(main) {
   if (!count) body.append(empty("همه‌چیز مرتب است؛ پیگیری فوری ندارید"));
   main.append(body);
 }
+const needsDecision = (r) => r.payload.status !== "DONE" &&
+  (r.payload.status === "REVIEW" || r.payload.extension?.status === "PENDING");
 function renderReview(main) {
-  main.append(dateNav());
-  const start = C.weekStart(state.day),
+  const today = C.today(),
+    rows = tasks(),
+    manager = state.profile.role === "manager",
+    needsReview = (r) => manager && needsDecision(r),
+    approvals = rows.filter(needsReview),
+    urgent = rows.filter((r) => r.payload.status !== "DONE" && r.payload.due <= today && !needsReview(r)),
+    next = meetings().find((r) => r.payload.date > today ||
+      (r.payload.date === today && (r.payload.start ?? -1) >= C.nowMinute()));
+  const agenda = el("div", { class: "today-agenda" },
+    section("جلسهٔ بعدی",
+      next ? meetingCard(next) : el("p", {}, "جلسه‌ای در برنامهٔ پیش رو نیست"),
+      C.admin(state.profile)
+        ? actionButton("plus", "جلسهٔ جدید", () => meetingForm(null, today))
+        : null,
+    ),
+    approvals.length ? section("منتظر تصمیم شما",
+      taskCard(approvals[0]),
+      button("همهٔ موارد در پیگیری", () => {
+        state.tab = "followup";
+        render();
+      }, "outline"),
+    ) : null,
+    section("مصوبات نیازمند اقدام",
+      urgent.length ? urgent.slice(0, 2).map(taskCard) : el("p", {}, "مصوبهٔ معوق یا سررسید امروز ندارید"),
+      C.admin(state.profile)
+        ? actionButton("plus", "مصوبهٔ جدید", () => taskForm(null, null, today), "primary")
+        : null,
+      urgent.length > 2 ? button("مشاهدهٔ پیگیری‌ها", () => {
+        state.tab = "followup";
+        render();
+      }, "outline") : null,
+    ),
+  );
+  const toggleReview = button(state.dailyReview ? "بستن مرور روزانه" : "مرور سررسیدهای روزانه", () => {
+    state.dailyReview = !state.dailyReview;
+    render();
+    root.querySelector("[aria-controls=daily-review]")?.focus({ preventScroll: true });
+  }, "outline", { "aria-expanded": String(state.dailyReview), "aria-controls": "daily-review" });
+  const review = el("section", { id: "daily-review", hidden: !state.dailyReview });
+  main.append(agenda, toggleReview, review);
+  if (!state.dailyReview) return;
+  main = review;
+  main.append(dateNav(true));
+  const start = C.weekStart(state.reviewDay),
     strip = el("div", { class: "week-strip" });
   for (let i = 0; i < 7; i++) {
     const day = start + i,
@@ -1499,22 +1626,22 @@ function renderReview(main) {
           count ? badge(count) : null,
         ],
         () => {
-          state.day = day;
+          state.reviewDay = day;
           render();
         },
-        day === state.day ? "selected" : "",
+        day === state.reviewDay ? "selected" : "",
         { "aria-label": C.label(day) },
       ),
     );
   }
   main.append(strip);
   const body = el("div", { class: "page-content" }),
-    rows = tasks().filter((r) => r.payload.due === state.day);
+    dueRows = rows.filter((r) => r.payload.due === state.reviewDay);
   main.append(body);
-  if (rows.length) listTasks(body, rows);
+  if (dueRows.length) listTasks(body, dueRows);
   else body.append(empty("مصوبه‌ای برای این روز ندارید"));
   swipe(body, (step) => {
-    state.day += step;
+    state.reviewDay += step;
     render();
   });
 }
@@ -1811,6 +1938,10 @@ function personInput({
 async function taskAction(r) {
   const a = C.primaryAction(state.profile, r.payload);
   if (!a) return;
+  if (a[1] === "REVIEW") {
+    taskReviewForm(r, true);
+    return;
+  }
   if (!(await confirm(a[0], r.payload.title, a[0]))) return;
   try {
     await changeRecord(r, { ...r.payload, status: a[1] });
@@ -1818,7 +1949,30 @@ async function taskAction(r) {
     fail(e);
   }
 }
-function taskDetail(record) {
+function taskReviewForm(record, submitting) {
+  const expected = record.payload.status;
+  const note = el("textarea", { maxlength: 960, required: true, rows: 4 });
+  const m = modal(submitting ? "گزارش انجام مصوبه" : "بازگشت مصوبه برای اصلاح", {
+    saveText: submitting ? "ارسال برای تأیید" : "ارسال برای اصلاح",
+    save: async () => {
+      const current = state.records.find((r) => r.id === record.id);
+      if (!current || current.payload.status !== expected)
+        throw new Error("وضعیت مصوبه تغییر کرده است. دوباره آن را بررسی کنید.");
+      const reviewNote = note.value.trim();
+      if (!reviewNote) throw new Error("متن گزارش یا دلیل بازگشت را بنویسید");
+      await changeRecord(current, {
+        ...current.payload,
+        status: submitting ? "REVIEW" : "ACTIVE",
+        reviewNote,
+      });
+    },
+  });
+  m.body.append(
+    el("p", {}, record.payload.title),
+    field(submitting ? "چه کاری انجام شد؟" : "چه چیزی باید اصلاح شود؟", note),
+  );
+}
+function taskDetail(record, report = false) {
   const r = state.records.find((x) => x.id === record.id) || record,
     p = r.payload,
     m = modal("مصوبه", { sheet: true });
@@ -1861,6 +2015,9 @@ function taskDetail(record) {
         : null,
     ),
   );
+  if (p.reviewNote)
+    m.body.append(section(["WAITING", "ACTIVE"].includes(p.status) ? "دلیل بازگشت" : "گزارش انجام",
+      el("p", { class: "text-pre" }, p.reviewNote)));
   deadlinePanel(r, m);
   const action = C.primaryAction(state.profile, p);
   if (action)
@@ -1874,6 +2031,8 @@ function taskDetail(record) {
         "primary",
       ),
     );
+  if (state.profile.role === "manager" && p.status === "REVIEW")
+    m.body.append(button("بازگشت برای اصلاح", () => taskReviewForm(r, false), "outline"));
   if (p.status === "WAITING")
     m.body.append(
       button(
@@ -1930,6 +2089,7 @@ function taskDetail(record) {
     field("نتیجهٔ پیگیری", note),
     add,
   );
+  if (report) requestAnimationFrame(() => { note.focus(); note.scrollIntoView({ block: "center" }); });
   const history = related("history", r.id);
   const reminders = section(
     "زمان‌بندی و یادآوری‌ها",
@@ -2199,7 +2359,7 @@ async function share(p) {
   }
 }
 
-function taskForm(record = null, meeting = null) {
+function taskForm(record = null, meeting = null, defaultDue = state.day) {
   if (meeting?.payload.reserved) {
     toast("برای جلسهٔ رزرو نمی‌توان مصوبه ثبت کرد");
     return;
@@ -2214,7 +2374,7 @@ function taskForm(record = null, meeting = null) {
         ? [{ id: original.assignee, name: original.owner }]
         : [],
     }),
-    due = dateField("سررسید", original?.due ?? state.day),
+    due = dateField("سررسید", original?.due ?? defaultDue),
     description = el("textarea", {
       name: "description",
       maxlength: 10000,
@@ -2251,7 +2411,7 @@ function taskForm(record = null, meeting = null) {
       "روز پیگیری",
       original?.reminders?.[0]
         ? C.today(original.reminders[0])
-        : (original?.due ?? state.day) - 1,
+        : (original?.due ?? defaultDue) - 1,
     );
   const m = modal(record ? "ویرایش مصوبه" : "مصوبهٔ جدید", {
     sheet: true,
@@ -2321,13 +2481,18 @@ function taskForm(record = null, meeting = null) {
   m.body.append(
     field("عنوان", title),
     field("مسئول انجام", owner.node),
-    el("p", { class: "help" }, progressReminderHelp()),
     due.node,
-    section(
+    ...(meeting ? [el("p", { class: "linked-meeting" }, icon("calendar"), meeting.payload.title)] : []),
+    editorOptions(
       "جزئیات مصوبه",
+      !!original,
       field("اولویت", priority),
       field("جلسه", meetingSelect),
       field("شرح", description),
+    ),
+    editorOptions(
+      "یادآوری‌ها",
+      false,
       el("label", { class: "switch-label" }, "یادآوری پیگیری", reminder),
       el(
         "p",
@@ -2336,6 +2501,7 @@ function taskForm(record = null, meeting = null) {
       ),
       ...(original ? [reminderDate.node] : []),
       field("ساعت پیگیری", reminderTime),
+      el("p", { class: "help" }, progressReminderHelp()),
     ),
   );
 }
@@ -2382,6 +2548,11 @@ function meetingDetail(r) {
     m = modal("جلسه", { sheet: true }),
     people = [...(p.attendees || []).map(personName), ...(p.guests || [])],
     items = tasks().filter((t) => t.payload.meeting === r.id);
+  let link;
+  try {
+    const url = new URL(p.location);
+    if (url.protocol === "https:" && !url.username && !url.password) link = url.href;
+  } catch {}
   m.body.append(
     el("h2", { class: "detail-title" }, p.title),
     el(
@@ -2421,6 +2592,8 @@ function meetingDetail(r) {
       people.length > 4 ? el("p", {}, people.join(" - ")) : null,
     ),
   );
+  if (link && !p.reserved)
+    m.body.append(el("a", { class: "action-button", href: link, target: "_blank", rel: "noopener noreferrer" }, "ورود به جلسه"));
   if (C.admin(state.profile))
     m.body.append(
       el(
@@ -2594,13 +2767,18 @@ function meetingForm(
   m.body.classList.add("editor-form");
   m.body.append(
     field("عنوان جلسه", title),
-    el("label", { class: "switch-label" }, "ثبت به‌صورت رزرو", reserved),
-    el("p", { class: "help" }, "جلسهٔ رزرو زرد است و امکان ثبت مصوبه ندارد."),
     date.node,
     el("div", { class: "two-fields" }, field("شروع", from), field("پایان", to)),
     field("شرکت‌کنندگان", people.node, "انتخاب کاربر شرکت یا افزودن نام مخاطب"),
-    section(
+    editorOptions(
+      "رزرو جلسه",
+      !!p?.reserved,
+      el("label", { class: "switch-label" }, "ثبت به‌صورت رزرو", reserved),
+      el("p", { class: "help" }, "جلسهٔ رزرو زرد است و امکان ثبت مصوبه ندارد."),
+    ),
+    editorOptions(
       "جزئیات و تکرار جلسه",
+      !!p && !copy,
       field("محل جلسه", location),
       field("یادداشت", notes),
       field("تکرار", repeat),
@@ -2766,11 +2944,6 @@ function loginPage() {
         ),
       ),
       f.form,
-      el(
-        "div",
-        { class: "install-guide" },
-        "روی آیفون: در Safari گزینهٔ اشتراک‌گذاری و سپس «افزودن به صفحهٔ اصلی» را بزنید.",
-      ),
     );
   root.replaceChildren(el("main", { class: "login-page", id: "main" }, card));
   f.form.addEventListener("submit", async (e) => {
@@ -3148,7 +3321,8 @@ function webUpdateSettings() {
       },
       "outline",
     );
-  apply.hidden = true;
+  apply.hidden = !registration?.waiting;
+  if (!apply.hidden) status.textContent = "نسخهٔ جدید دریافت شده و آمادهٔ اعمال است.";
   return el(
     "div",
     { class: "settings-group" },
@@ -3157,6 +3331,21 @@ function webUpdateSettings() {
     check,
     apply,
   );
+}
+function showWebUpdate() {
+  const m = modal("به‌روزرسانی پیگیر");
+  m.body.append(webUpdateSettings());
+}
+function announceWebUpdate() {
+  if (!registration?.waiting) return;
+  if (state.profile) render();
+  if ("Notification" in window && Notification.permission === "granted")
+    registration.showNotification("نسخهٔ جدید وب پیگیر آماده است", {
+      body: "برای اعمال به‌روزرسانی، پیگیر را باز کنید.",
+      tag: "peygir-web-update",
+      data: { webUpdate: true },
+      actions: [{ action: "apply", title: "اعمال نسخهٔ جدید" }],
+    }).catch(() => {});
 }
 function notificationStatus() {
   if (!("Notification" in window) || !("PushManager" in window))
@@ -3373,15 +3562,18 @@ async function openLink(data) {
     return;
   }
   await activate(p);
-  try {
-    await S.synchronize(p);
-    await load();
+  if (data.daily) {
+    state.tab = "today";
+    state.dailyReview = false;
     render();
-  } catch {}
+    return;
+  }
+  if (data.recordId && !state.records.some((r) => r.id === data.recordId))
+    try { await S.synchronize(p); await load(); render(); } catch {}
   if (state.profile?.id !== p.id) return;
   const r = state.records.find((x) => x.id === data.recordId);
   if (r?.kind === "meeting") meetingDetail(r);
-  else if (r?.kind === "task") taskDetail(r);
+  else if (r?.kind === "task") taskDetail(r, data.report === true);
   else if (data.recordId) toast("این مورد حذف شده یا در دسترس این حساب نیست");
 }
 async function boot() {
@@ -3414,6 +3606,7 @@ async function boot() {
       registration = await navigator.serviceWorker.register("/app/sw.js", {
         scope: "/app/",
       });
+      if (registration.waiting && state.profile) render();
       registration.addEventListener("updatefound", () => {
         const worker = registration.installing;
         worker?.addEventListener("statechange", () => {
@@ -3421,24 +3614,29 @@ async function boot() {
             worker.state === "installed" &&
             navigator.serviceWorker.controller
           )
-            toast(
-              "نسخهٔ جدید آماده است - پس از بستن و بازکردن پیگیر فعال می‌شود",
-            );
+            setTimeout(announceWebUpdate, 0);
         });
       });
       navigator.serviceWorker.addEventListener("message", (e) => {
         if (e.data?.type === "open-record") openLink(e.data);
+        else if (e.data?.type === "open-update") showWebUpdate();
         else if (e.data?.type === "sync") schedule(100);
       });
       attachPush(false).catch(() => {});
     }
     const params = new URLSearchParams(location.search);
     if (params.has("account")) {
+      history.replaceState(null, "", "/app/");
       await openLink({
         profileId: params.get("account"),
         recordId: params.get("record"),
+        report: params.get("report") === "1",
+        daily: params.get("daily") === "1",
       });
+    }
+    if (params.get("update") === "1") {
       history.replaceState(null, "", "/app/");
+      showWebUpdate();
     }
     document.documentElement.dataset.ready = "true";
     schedule(0);

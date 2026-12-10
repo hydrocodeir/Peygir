@@ -125,6 +125,10 @@ internal object SharedSync {
     private val trackers=java.util.concurrent.ConcurrentHashMap<String,ConnectionTracker>()
     private fun tracker(c: Context)=if(Accounts.id(c).isEmpty()) connection else trackers.getOrPut(Accounts.id(c)){ConnectionTracker()}
     fun showConnection(c: Context) {connection.state.value=tracker(c).state.value;working.value=connection.state.value.checking}
+    fun networkLost(context: Context) {
+        Accounts.contexts(context).forEach {tracker(it).networkLost()}
+        showConnection(Accounts.context(context))
+    }
     private fun publish(c: Context) {if(Accounts.id(c)==Accounts.active(c)) {showConnection(c);working.value=tracker(c).state.value.checking}}
     @Synchronized fun connect(context: Context,session: SharedSession,credentials: (Context)->SharedCredentials={SharedCredentials(it)}) {
         Accounts.initialize(context){credentials(it).read()}
@@ -222,7 +226,9 @@ internal object SharedJobs {
     fun schedule(context: Context) {
         if(Accounts.contexts(context).none{SharedCredentials(it).connected()}) return
         val service=ComponentName(context,SharedJobService::class.java)
-        context.getSystemService(JobScheduler::class.java).schedule(JobInfo.Builder(PERIODIC,service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
+        val scheduler=context.getSystemService(JobScheduler::class.java)
+        if(scheduler.getPendingJob(PERIODIC)==null)
+            scheduler.schedule(JobInfo.Builder(PERIODIC,service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
     }
     fun immediate(context: Context) {
         if(Accounts.contexts(context).none{SharedCredentials(it).connected()}) return

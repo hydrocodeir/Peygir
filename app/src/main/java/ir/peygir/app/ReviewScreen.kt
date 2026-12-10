@@ -36,6 +36,73 @@ object ReviewDays {
     }
 }
 
+@Composable internal fun TodayScreen(
+    data: Snapshot, today: Long, now: LocalTime, selected: Long, select: (Long)->Unit,
+    edit: (Resolution)->Unit, status: (Long,Status)->Unit, openMeeting: (Long)->Unit,
+    followup: ()->Unit, overdue: ()->Unit, add: (Long)->Unit, addMeeting: ()->Unit,
+    startInReview: Boolean = false,
+) {
+    val context=LocalContext.current
+    val role=OrgAccess.role(context)
+    var review by rememberSaveable {mutableStateOf(startInReview || selected!=today)}
+    if(review) {
+        Column(Modifier.fillMaxSize()) {
+            TextButton(onClick={review=false}) {Text("بازگشت به امروز")}
+            Box(Modifier.weight(1f)) {
+                DailyReviewScreen(data,today,selected,select,edit,status,openMeeting,{},overdue,add)
+            }
+        }
+        return
+    }
+
+    val minute=now.hour*60+now.minute
+    val next=remember(data.meetings,today,minute) {
+        data.meetings.filter{it.date>today || it.date==today && (it.start ?: -1)>=minute}
+            .minWithOrNull(MeetingSchedule.order)
+    }
+    val approvals=remember(data.tasks,role) {
+        if(role=="manager") data.tasks.filter{it.status!=Status.DONE && (it.status==Status.REVIEW || Presentation.pendingExtension(it))}
+        else emptyList()
+    }
+    val urgent=remember(data.tasks,today,role,approvals) {
+        data.tasks.filter{it.status!=Status.DONE && it.due<=today && it !in approvals}
+            .sortedWith(Presentation.order(today,role))
+    }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("today_screen"),
+        contentPadding=PaddingValues(16.dp,8.dp,16.dp,24.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(Modifier.fillMaxWidth().testTag("section_swipe_3"),verticalAlignment=Alignment.CenterVertically) {
+                Text("امروز",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall)
+                Text(Solar.label(LocalDate.ofEpochDay(today)),style=MaterialTheme.typography.bodyMedium)
+            }
+        }
+        item {
+            Text("جلسهٔ بعدی",style=MaterialTheme.typography.titleMedium)
+            if(next!=null) {
+                Spacer(Modifier.height(8.dp))
+                MeetingCalendarCard(next,data,emptyList(),role=="deputy",openMeeting,null)
+            } else Text("جلسه‌ای در برنامهٔ پیش رو نیست",style=MaterialTheme.typography.bodyMedium)
+            if(role!="deputy") TextButton(onClick=addMeeting) {Text("جلسهٔ جدید")}
+        }
+        if(approvals.isNotEmpty()) {
+            item {Text("منتظر تصمیم شما",style=MaterialTheme.typography.titleMedium)}
+            items(approvals.take(1),key={it.id}) {task->TaskCard(task,null,today,{edit(task)}){status(task.id,it)}}
+            item {TextButton(onClick=followup) {Text("همهٔ موارد در پیگیری")}}
+        }
+        item {
+            Text("مصوبات نیازمند اقدام",style=MaterialTheme.typography.titleMedium)
+            if(urgent.isEmpty()) Text("مصوبهٔ معوق یا سررسید امروز ندارید",style=MaterialTheme.typography.bodyMedium)
+            if(role!="deputy") FilledTonalButton(onClick={add(today)}) {Text("مصوبهٔ جدید")}
+        }
+        items(urgent.take(2),key={it.id}) {task->TaskCard(task,null,today,{edit(task)}){status(task.id,it)}}
+        if(urgent.size>2) item {TextButton(onClick=followup) {Text("مشاهدهٔ پیگیری‌ها")}}
+        item {OutlinedButton(onClick={select(today);review=true}) {Text("مرور سررسیدهای روزانه")}}
+    }
+}
+
 @Composable fun DailyReviewScreen(data: Snapshot, today: Long, selected: Long, select: (Long)->Unit, edit: (Resolution)->Unit, status: (Long,Status)->Unit, openMeeting: (Long)->Unit, openRecording: (Recording)->Unit, overdue: ()->Unit, add: (Long)->Unit) {
     val min=remember {Solar.toDate(1200,1,1)!!.toEpochDay()}
     val max=remember {Solar.toDate(1600,12,29)!!.toEpochDay()}

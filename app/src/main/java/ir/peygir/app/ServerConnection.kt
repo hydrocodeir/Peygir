@@ -7,8 +7,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 internal data class ServerState(val connected: Boolean=false,val checking: Boolean=false,val loginRequired: Boolean=false,
     val lastSuccess: Long=0,val nextAttempt: Long=0,val failures: Int=0) {
-    val compactLabel get()=when {loginRequired->"ورود دوباره";connected->"متصل";checking->"اتصال…";failures>0->"قطع";else->"اتصال…"}
-    val label get()=when {loginRequired->"ورود دوباره لازم است";connected->"متصل";checking->"در حال اتصال…";failures>0->"قطع - تلاش مجدد خودکار";else->"در انتظار اتصال"}
+    val compactLabel get()=when {loginRequired->"ورود دوباره";checking->"همگام‌سازی…";connected->"متصل";failures>0->"قطع";else->"اتصال…"}
+    val label get()=when {loginRequired->"ورود دوباره لازم است";checking->"در حال همگام‌سازی…";connected->"متصل";failures>0->"قطع - تلاش مجدد خودکار";else->"در انتظار اتصال"}
 }
 internal class ConnectionTracker(private val now: ()->Long = System::currentTimeMillis) {
     val state=MutableStateFlow(ServerState())
@@ -32,7 +32,7 @@ internal object ServerNetwork {
         val service=app.getSystemService(ConnectivityManager::class.java) ?: return
         val callback=object: ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {SharedSync.request(app)}
-            override fun onLost(network: Network) {if(service.activeNetwork==null) SharedSync.connection.networkLost()}
+            override fun onLost(network: Network) {if(service.activeNetwork==null) SharedSync.networkLost(app)}
         }
         runCatching{service.registerDefaultNetworkCallback(callback)}.onSuccess{manager=service;observer=callback}
     }

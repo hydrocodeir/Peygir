@@ -143,6 +143,8 @@ const titleFor = (kind) =>
     invitation: "به جلسه دعوت شده‌اید",
     assignment: "مصوبه‌ای به شما واگذار شد",
     review: "گزارش انجام مصوبه برای بررسی",
+    reviewReturned: "مصوبه برای اصلاح بازگشت",
+    reviewApproved: "انجام مصوبه تأیید شد",
     meeting: "برنامهٔ جلسه به‌روز شد",
     daily: "مرور مصوبات امروز",
     reminder: "زمان پیگیری مصوبه",

@@ -64,6 +64,6 @@ class CalendarCreationTest {
         compose.onNodeWithTag("meeting_mode_MONTH").performClick()
         compose.onNodeWithTag("meeting_day_${day+1}").performClick()
         compose.runOnIdle{assertEquals(0,count)}
-        compose.onNodeWithContentDescription("جلسهٔ تازه").assertDoesNotExist()
+        compose.onNodeWithTag("meeting_new").assertDoesNotExist()
     }
 }

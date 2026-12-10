@@ -5,7 +5,7 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(context.applicationContext, name, null, 10) {
+class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(context.applicationContext, name, null, 11) {
     internal val profileId=Accounts.id(context)
     private val appContext=Accounts.context(context).applicationContext
     internal fun isVisible()=profileId==Accounts.active(appContext) || profileId.isEmpty() && Accounts.active(appContext) in listOf("",Accounts.LEGACY)
@@ -28,6 +28,7 @@ class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(con
         MeetingAlerts.create(db)
         DeadlineProgress.create(db)
         MeetingCreator.create(db)
+        createTaskReview(db)
     }
     private fun createHistory(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE due_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,old_due INTEGER NOT NULL,new_due INTEGER NOT NULL,changed_at INTEGER NOT NULL,kind TEXT NOT NULL,reason TEXT NOT NULL)")
@@ -45,7 +46,14 @@ class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(con
         createHistory(db)
         val hasDraft=db.rawQuery("PRAGMA table_info(recordings)",null).use{c->var found=false;while(c.moveToNext()) if(c.getString(1)=="draft_session") found=true;found}
         if(!hasDraft) db.execSQL("ALTER TABLE recordings ADD COLUMN draft_session TEXT NOT NULL DEFAULT ''")
-    };if(old<3) createFollowUps(db);if(old<4) createBacklog(db);if(old<5) SharedStore.create(db);if(old<7) Organization.create(db);if(old<8) MeetingAlerts.create(db);if(old<9) DeadlineProgress.create(db);if(old<10) MeetingCreator.create(db)}
+    };if(old<3) createFollowUps(db);if(old<4) createBacklog(db);if(old<5) SharedStore.create(db);if(old<7) Organization.create(db);if(old<8) MeetingAlerts.create(db);if(old<9) DeadlineProgress.create(db);if(old<10) MeetingCreator.create(db);if(old<11) createTaskReview(db)}
+    private fun createTaskReview(db: SQLiteDatabase) {
+        val hasNote=db.rawQuery("PRAGMA table_info(tasks)",null).use{rows->
+            generateSequence {if(rows.moveToNext()) rows.getString(1) else null}.any{it=="review_note"}
+        }
+        if(!hasNote) db.execSQL("ALTER TABLE tasks ADD COLUMN review_note TEXT")
+        MeetingAlerts.createSnoozes(db)
+    }
     @Synchronized internal fun <T> syncDb(block: (SQLiteDatabase)->T): T = block(writableDatabase)
     @Synchronized fun snapshot(): Snapshot {
         val db = readableDatabase
@@ -120,8 +128,35 @@ class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(con
         } finally {db.endTransaction();if(committed) audioToDelete.forEach{runCatching{deleteDraftFile(it)}}}
     }
     @Synchronized fun status(id: Long, status: Status) {
-        writableDatabase.update("tasks",ContentValues().apply { put("status",OrgAccess.targetStatus(appContext,snapshot().tasks.first{it.id==id},status).name) },"id=?",arrayOf(id.toString()))
-        if(status==Status.DONE) writableDatabase.delete("notification_tokens","task_id=?",arrayOf(id.toString()))
+        val task=snapshot().tasks.first{it.id==id}
+        val target=OrgAccess.targetStatus(appContext,task,status)
+        writableDatabase.update("tasks",ContentValues().apply {
+            put("status",target.name)
+            if(target!=task.status && (target==Status.REVIEW || task.status==Status.REVIEW && target!=Status.DONE)) putNull("review_note")
+        },"id=?",arrayOf(id.toString()))
+        if(target==Status.DONE || target==Status.REVIEW) writableDatabase.delete("notification_tokens","task_id=?",arrayOf(id.toString()))
+    }
+    @Synchronized internal fun reviewTask(id: Long, target: Status, note: String) {
+        val task=snapshot().tasks.first{it.id==id}
+        val text=note.trim()
+        val submitting=target==Status.REVIEW && task.status in listOf(Status.WAITING,Status.ACTIVE)
+        val returning=target==Status.ACTIVE && task.status==Status.REVIEW && OrgAccess.role(appContext)=="manager"
+        require(submitting || returning) {"وضعیت مصوبه تغییر کرده است. دوباره آن را بررسی کنید."}
+        require(text.isNotBlank() && text.length<=960) {"گزارش یا دلیل بازگشت را در حداکثر ۹۶۰ نویسه بنویسید."}
+        val local=!SharedCredentials(appContext).connected()
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            check(db.update("tasks",ContentValues().apply {
+                put("status",target.name)
+                put("review_note",text)
+                if(local && submitting) put("submitted",System.currentTimeMillis())
+            },"id=?",arrayOf(id.toString()))==1)
+            db.delete("notification_tokens","task_id=?",arrayOf(id.toString()))
+            if(local)
+                addFollowUp(id,(if(submitting) "گزارش انجام: " else "دلیل بازگشت: ")+text)
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
     }
     @Synchronized fun addFollowUp(taskId: Long, text: String): Long {
         val value=text.trim().replace(Regex("\\s+")," ")

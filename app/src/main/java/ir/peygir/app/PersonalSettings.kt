@@ -32,5 +32,7 @@ import androidx.compose.ui.unit.dp
 }
 
 @Composable internal fun MeetingAlertPicker(value: Int?,change: (Int?)->Unit) {
+    val default=rememberUserOptions().meetingLead
     OptionPicker("یادآوری در این گوشی",value?.toString() ?: "default",linkedMapOf("default" to "طبق تنظیمات این گوشی")+UserOptions.leads.mapKeys{it.key.toString()},"meeting_alert") {change(it.toIntOrNull())}
+    if((value ?: default)>=0) ReminderAccessActions(MeetingAlerts.CHANNEL)
 }

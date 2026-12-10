@@ -61,7 +61,7 @@ class MeetingCopyFlowTest {
         compose.onNodeWithContentDescription("بستن").performClick()
         compose.onNodeWithContentDescription("گزینه‌های جلسه").assertExists();assertEquals(before,store.snapshot())
         compose.runOnIdle{compose.activity.onBackPressedDispatcher.onBackPressed()}
-        compose.onNodeWithContentDescription("جلسهٔ تازه").performClick()
+        compose.onNodeWithTag("meeting_new").performClick()
         compose.onNodeWithTag("meeting_start_time").assertTextContains("ساعت شروع")
         compose.onNodeWithTag("meeting_end_time").assertTextContains("ساعت پایان")
         compose.runOnIdle{assertEquals("",compose.onNodeWithText("عنوان جلسه *").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)}

@@ -42,13 +42,14 @@ class SimpleExperienceFlowTest {
         compose.waitUntil(15000){store.snapshot().tasks.single().status==Status.DONE}
         assertEquals(id,store.snapshot().tasks.single().id)
     }
-    @Test fun managerSeesAnApprovalBadgeOnTheDefaultMeetingsPage() {
+    @Test fun managerSeesAnApprovalBadgeAndPendingWorkOnToday() {
         OrgAccess.set(compose.activity,SharedSession("https://test.invalid","","","","رئیس","manager","chief"))
         store.saveTask(Resolution(title="تأیید لازم",owner="احمدی",assignee="a",status=Status.REVIEW),emptyList())
         compose.setContent{PeygirApp()}
-        compose.waitUntil(15000){compose.onAllNodesWithTag("meeting_calendar").fetchSemanticsNodes().isNotEmpty()}
+        compose.waitUntil(15000){compose.onAllNodesWithTag("today_screen").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithTag("approval_badge",useUnmergedTree=true).assertIsDisplayed()
-        compose.onNodeWithText("پیگیری",useUnmergedTree=true).performClick()
+        compose.onNodeWithText("منتظر تصمیم شما").assertIsDisplayed()
+        compose.onNodeWithTag("main_tab_0").performClick()
         compose.onNodeWithContentDescription("تأییدها").performClick()
         compose.onNodeWithTag("task_filter_button").assertTextContains("منتظر تأیید")
     }

@@ -76,7 +76,7 @@ class MeetingCreatorTest {
         assertFalse(db.rawQuery("PRAGMA table_info(meetings)",null).use{c->var found=false;while(c.moveToNext()) if(c.getString(1)=="creator") found=true;found})
         store.writableDatabase.version=9;store.close()
         store=Store(context,"meeting-creator.db")
-        assertEquals(10,store.readableDatabase.version)
+        assertEquals(11,store.readableDatabase.version)
         assertNull(store.snapshot().meetings.single().creator)
         store.saveMeeting(store.snapshot().meetings.single().copy(title="ویرایش جلسهٔ قدیمی"))
         assertNull(store.snapshot().meetings.single().creator)

@@ -146,9 +146,20 @@ test('deputy scope and chief-only final approval work against the VPS SQLite ada
   const {app}=await setup(t);await company(app,'company-a');const chief=await login(app,'company-a');const d=await user(app,'company-a',chief.token);const deputy=await login(app,'company-a','user','account-password-123456');
   const mine=operation('task',task('MY TASK',d)),privateTask=operation('task',task('CHIEF PRIVATE'));
   await sync(app,'company-a',chief.token,[mine,privateTask]);const read=await sync(app,'company-a',deputy.token);assert.ok(read.text.includes('MY TASK'));assert.ok(!read.text.includes('CHIEF PRIVATE'));
-  const submit=operation('task',{...mine.payload,status:'REVIEW'},mine.recordId,randomUUID(),1);const s=await sync(app,'company-a',deputy.token,[submit]);assert.equal(s.data.results[0].ok,true);assert.equal(s.data.results[0].record.payload.status,'REVIEW');
-  const finish=operation('task',{...s.data.results[0].record.payload,status:'DONE'},mine.recordId,randomUUID(),2);const denied=await sync(app,'company-a',deputy.token,[finish]);assert.equal(denied.status,400);
+  const submit=operation('task',{...mine.payload,status:'REVIEW',reviewNote:'گزارش آماده است'},mine.recordId,randomUUID(),1);
+  const s=await sync(app,'company-a',deputy.token,[submit]);assert.equal(s.data.results[0].ok,true);assert.equal(s.data.results[0].record.payload.status,'REVIEW');
+  assert.equal(s.data.results[0].record.payload.reviewNote,'گزارش آماده است');
+  await sync(app,'company-a',deputy.token,[submit]);
+  const sendBack=operation('task',{...s.data.results[0].record.payload,status:'ACTIVE',reviewNote:'جدول را اصلاح کنید'},mine.recordId,randomUUID(),2);
+  const returned=(await sync(app,'company-a',chief.token,[sendBack])).data.results[0].record;
+  assert.equal(returned.payload.status,'ACTIVE');assert.equal(returned.payload.reviewNote,'جدول را اصلاح کنید');
+  const redo=operation('task',{...returned.payload,status:'REVIEW',reviewNote:'جدول اصلاح شد'},mine.recordId,randomUUID(),3);
+  const submitted=(await sync(app,'company-a',deputy.token,[redo])).data.results[0].record;
+  const finish=operation('task',{...submitted.payload,status:'DONE'},mine.recordId,randomUUID(),4);const denied=await sync(app,'company-a',deputy.token,[finish]);assert.equal(denied.status,400);
   const approved=await sync(app,'company-a',chief.token,[finish]);assert.equal(approved.data.results[0].ok,true);assert.equal(approved.data.results[0].record.payload.approvedBy,chief.userId);
+  const history=(await sync(app,'company-a',deputy.token)).data.changes
+    .filter(r=>r.kind==='followup' && r.payload.task===mine.recordId).map(r=>r.payload.text);
+  assert.deepEqual(history.sort(),['گزارش انجام: گزارش آماده است','دلیل بازگشت: جدول را اصلاح کنید','گزارش انجام: جدول اصلاح شد'].sort());
 });
 test('chief can create assistants while assistants cannot promote or reset the chief',async t=>{
   const {app}=await setup(t);await company(app,'company-a');const chief=await login(app,'company-a');await user(app,'company-a',chief.token,'assistant','helper');const helper=await login(app,'company-a','helper','account-password-123456');

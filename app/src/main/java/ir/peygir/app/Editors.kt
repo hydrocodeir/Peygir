@@ -267,12 +267,14 @@ fun decodeTask(s: String) = JSONObject(s).let { Resolution(it.getLong("id"),if(i
             title=task.title;description=task.description;owner=task.owner;assignee=task.assignee;day=task.due;priority=task.priority.name;status=task.status.name;meetingId=task.meetingId ?: 0L;incoming=false
         },{incoming=false})
         if(task.id>0) DeadlineProgressPanel(task,busy,refresh,message)
-        Text("زمان یادآوری پیشرفت و روشن/خاموش‌بودن آن از تنظیمات ← یادآوری‌ها قابل تغییر است.",style=MaterialTheme.typography.bodySmall)
         if(task.status==Status.REVIEW) Text("گزارش انجام این مصوبه منتظر تأیید رئیس است.",color=MaterialTheme.colorScheme.primary)
         if(editingInput || recordingId!=null || initialSource.isNotBlank()) CaptureInput(meetingId.takeIf{it>0},recordings,accepted,task.id==0L,recordingId,busy,{inputBusy=it},{p->title=p.title;owner=p.owner;description=p.source;if(!inputIsVoice){p.due?.let{day=it.toEpochDay()};priority=p.priority.name};error="";proposalSelected(p.key())},refresh,message,initialSource,batchChanged,draftSession,{inputIsVoice=it!=null;recordingUsed(it)})
         VoiceTextField(title,{title=it;error=""},voiceLabel="عنوان مصوبه",label={Text("عنوان مصوبه *")},isError=error.isNotBlank() && title.isBlank(),modifier=Modifier.fillMaxWidth(),minLines=1,maxLines=3)
         OwnerField(owner,assignee,companyUsers,contacts+allTasks.map{it.owner},error.isNotBlank() && owner.isBlank()){name,id->owner=name;assignee=id;error=""}
         OutlinedButton(onClick={dateFor="due"},modifier=Modifier.fillMaxWidth()){Icon(Icons.Outlined.CalendarMonth,null);Spacer(Modifier.width(8.dp));Text("سررسید - ${Solar.label(LocalDate.ofEpochDay(day))}")}
+        if(!more) meetings.find{it.id==meetingId}?.let{meeting->
+            Text("جلسه: ${meeting.title}",style=MaterialTheme.typography.bodyMedium)
+        }
         if(day<LocalDate.now().toEpochDay() && Status.valueOf(status)!=Status.DONE) Text("موعد این مصوبه گذشته است.",color=MaterialTheme.colorScheme.error)
         if(task.id>0) {
             TaskState(task.copy(status=Status.valueOf(status)))
@@ -284,7 +286,10 @@ fun decodeTask(s: String) = JSONObject(s).let { Resolution(it.getLong("id"),if(i
             Box {Row(verticalAlignment=Alignment.CenterVertically) {TextButton(onClick={meetingQuery="";meetingMenu=true}){Icon(Icons.Outlined.Groups,null);Spacer(Modifier.width(6.dp));Text(meetings.find{it.id==meetingId}?.title ?: "جلسه (اختیاری)");Icon(Icons.Outlined.ExpandMore,null)}}
             }
             ChoiceRow(Priority.entries.associate{it.name to it.label},priority,"اولویت مصوبه"){priority=it}
-            ChoiceRow(OrgAccess.statuses(context,task.copy(assignee=assignee)).associate{it.name to it.label},status,"وضعیت مصوبه"){status=it}
+            val editorStatuses=OrgAccess.statuses(context,task.copy(assignee=assignee)).filter {
+                it.name==status || (task.status!=Status.REVIEW && it!=Status.REVIEW)
+            }
+            ChoiceRow(editorStatuses.associate{it.name to it.label},status,"وضعیت مصوبه"){status=it}
             VoiceTextField(description,{description=it},voiceLabel="شرح کار و توضیحات",label={Text("شرح کار و توضیحات")},minLines=2,modifier=Modifier.fillMaxWidth())
             if(task.approved>0) Text("تأیید نهایی: ${Solar.label(Instant.ofEpochMilli(task.approved).atZone(ZoneId.systemDefault()).toLocalDate())}",style=MaterialTheme.typography.bodySmall)
             if(history.isNotEmpty()){TextButton(onClick={showHistory=!showHistory}){CountLabel(if(showHistory) "بستن تاریخچه" else "تاریخچهٔ موعد",history.size,color=LocalContentColor.current)};if(showHistory) DueHistoryList(history)}
@@ -292,6 +297,8 @@ fun decodeTask(s: String) = JSONObject(s).let { Resolution(it.getLong("id"),if(i
             if(autoFollowUp) Text(if(autoTime!=null) "پیگیری پیش‌فرض: یک روز قبل از سررسید" else "روز قبل از سررسید گذشته است؛ زمان پیگیری را دستی اضافه کنید.",style=MaterialTheme.typography.labelSmall)
             times.forEach{at->val dt=Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault());Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("${Solar.label(dt.toLocalDate())} - ${dt.toLocalTime().toString().fa()}",style=MaterialTheme.typography.bodyMedium);if(at<System.currentTimeMillis()) Text(if(reminders.any{it.at==at && it.delivered}) "ارسال شده" else "زمان گذشته",style=MaterialTheme.typography.labelSmall)};IconButton(onClick={dates=times.filter{it!=at}.joinToString(",");autoFollowUp=false}){Icon(Icons.Outlined.Close,"حذف یادآوری")}}}
             OutlinedButton(onClick={dateFor="reminder"},modifier=Modifier.fillMaxWidth()){Icon(Icons.Outlined.AddAlarm,null);Spacer(Modifier.width(6.dp));Text("افزودن زمان پیگیری")}
+            if(autoTime!=null && autoFollowUp || times.any{it>System.currentTimeMillis()}) ReminderAccessActions()
+            Text("زمان یادآوری پیشرفت از تنظیمات یادآوری‌ها قابل تغییر است.",style=MaterialTheme.typography.bodySmall)
         }
     }
     if(meetingMenu) LinkedMeetingSearch(meetings.filter{!it.reserved},meetingQuery,{meetingQuery=it},{meetingMenu=false}){meetingId=it;meetingMenu=false}

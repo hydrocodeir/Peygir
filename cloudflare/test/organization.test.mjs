@@ -63,6 +63,15 @@ test('deputy cannot change assignment, title, date, priority, delete or approve;
   assert.equal((await sync('assistant',[{...edit(t,{},2),payload:{...current,status:'DONE'}}])).status,400);
   const approved=await sync('manager',[{...edit(t,{},2),payload:{...current,status:'DONE'}}]);assert.equal(approved.status,200);assert.equal(approved.data.results[0].record.payload.approvedBy,users.manager);
 }));
+test('native offline review notes are not duplicated when their queued followup arrives',()=>fixture(async({sync,users})=>{
+  const t=task(users.a);await sync('assistant',[t]);
+  const submitted=edit(t,{status:'REVIEW',reviewNote:'گزارش با جزئیات',reviewNoteAuditQueued:true});
+  const saved=await sync('a',[submitted]);assert.equal(saved.status,200);assert.equal(saved.data.results[0].record.payload.reviewNoteAuditQueued,undefined);
+  const note={id:uuid(),recordId:uuid(),kind:'followup',baseRevision:0,deleted:false,payload:{task:t.recordId,text:'گزارش انجام: گزارش با جزئیات',created:Date.now()}};
+  await sync('a',[note]);const read=await sync('assistant');
+  const history=read.data.changes.filter(r=>r.kind==='followup' && r.payload.task===t.recordId);
+  assert.equal(history.length,1);assert.equal(history[0].payload.text,'گزارش انجام: گزارش با جزئیات');
+}));
 test('reassignment revokes cached parent and notes, and exposes all existing child history to the new assignee',()=>fixture(async({sync,users})=>{
   const t=task(users.a),note={id:uuid(),recordId:uuid(),kind:'followup',baseRevision:0,deleted:false,payload:{task:t.recordId,text:'report',created:Date.now()}};
   await sync('assistant',[t,note]);const first=await sync('a');

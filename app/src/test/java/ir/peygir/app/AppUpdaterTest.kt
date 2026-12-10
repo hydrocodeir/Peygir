@@ -57,4 +57,26 @@ class AppUpdaterTest {
             assertThrows(IllegalArgumentException::class.java){UserOptions.from(JSONObject().put(key,value))}
         assertFalse(CompanyPush.shouldNotify("assignment","off"))
     }
+    @Test fun approvedDownloadIsHandedToTheSystemAndRememberedForRestart() {
+        val prefs=context.getSharedPreferences("app_updates",0)
+        val code=BuildConfig.VERSION_CODE+1
+        val raw=manifest().put("versionCode",code).put("apk","/updates/android/peygir-$code.apk")
+        AppUpdater.state.value=AppUpdateState()
+        prefs.edit().clear().putString("manifest",raw.toString()).putString("manifest_source",source).commit()
+        val manager=context.getSystemService(android.app.DownloadManager::class.java)
+        try {
+            AppUpdater.download(context,code.toLong())
+            val id=prefs.getLong("download_id",-1)
+            assertTrue(AppUpdater.state.value.message,id>=0)
+            assertTrue(AppUpdater.state.value.downloading)
+            assertNotNull(shadowOf(manager).getRequest(id))
+            AppUpdater.download(context,code.toLong())
+            assertEquals(id,prefs.getLong("download_id",-1))
+        } finally {
+            val id=prefs.getLong("download_id",-1)
+            if(id>=0) manager.remove(id)
+            prefs.edit().clear().commit()
+            AppUpdater.state.value=AppUpdateState()
+        }
+    }
 }

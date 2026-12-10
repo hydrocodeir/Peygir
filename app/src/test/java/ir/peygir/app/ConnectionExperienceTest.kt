@@ -45,7 +45,7 @@ class ConnectionExperienceTest {
         compose.onNodeWithText("متصل",substring=false).assertExists()
         compose.runOnIdle{state=ServerState(checking=true)}
         compose.onNodeWithTag("server_refresh").assertIsNotEnabled()
-        compose.onNodeWithText("اتصال…").assertExists()
+        compose.onNodeWithText("همگام‌سازی…").assertExists()
     }
     @Test fun dailyAndWeeklyCalendarsOpenAtCurrentTimeAndReenteringReturnsToNow() {
         val today=LocalDate.now();var now by mutableStateOf(today.atTime(16,42));var active by mutableStateOf(true)
