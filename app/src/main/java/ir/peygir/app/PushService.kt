@@ -58,7 +58,7 @@ internal object PushRegistration {
                 FirebaseMessaging.getInstance().token.addOnSuccessListener {token->
                     device(app).edit().putString("token",token).apply()
                     Accounts.contexts(app).forEach{prefs(it).edit().remove("registered").apply()}
-                    SharedSync.request(app)
+                    worker.execute{Accounts.contexts(app).forEach{account->SharedCredentials(account).read()?.let{register(account,it)}}}
                 }
             }
         }
@@ -68,13 +68,17 @@ internal object PushRegistration {
         if(!p.getBoolean("configured",false)) {configure(c);return}
         val token=device(c).getString("token",null) ?: p.getString("token",null)
         if(token==null) {if(p.getString("config",null)==null) configure(c);return}
-        val enabled=SharedCredentials(c).alerts() && NotificationManagerCompat.from(c).areNotificationsEnabled()
-        val signature=Accounts.route(c)+"|"+s.endpoint+"|"+s.company+"|"+s.userId+"|"+s.token+"|"+token+"|"+enabled
+        // Keep the device registered for silent sync even when visible alerts are disabled.
+        // Notification preferences are enforced locally when a push is received.
+        val enabled=true
+        val notifyEnabled=SharedCredentials(c).alerts() && NotificationManagerCompat.from(c).areNotificationsEnabled() && UserOptions.read(c).updates!="off"
+        val signature=Accounts.route(c)+"|"+s.endpoint+"|"+s.company+"|"+s.userId+"|"+s.token+"|"+token+"|sync|"+notifyEnabled
         // Never persist the session token a second time in a plaintext marker.
         val digest=java.security.MessageDigest.getInstance("SHA-256").digest(signature.toByteArray()).joinToString(""){"%02x".format(it.toInt() and 255)}
         if(p.getString("registered",null)==digest && p.getInt("account_routing",0)>=1) return
-        runCatching {val response=SharedHttp(s.endpoint,s.token,s.company).post("/v2/device",JSONObject().put("token",token).put("enabled",enabled).put("accountRoute",Accounts.route(c)));p.edit().putString("registered",digest).putInt("account_routing",if(response.optString("accountRoute")==Accounts.route(c)) 1 else 0).apply()}
+        runCatching {val response=SharedHttp(s.endpoint,s.token,s.company).post("/v2/device",JSONObject().put("token",token).put("enabled",enabled).put("notifyEnabled",notifyEnabled).put("accountRoute",Accounts.route(c)));p.edit().putString("registered",digest).putInt("account_routing",if(response.optString("accountRoute")==Accounts.route(c)) 1 else 0).apply()}
     }
+    fun refresh(c: Context) {val app=Accounts.root(c);worker.execute{Accounts.contexts(app).forEach{account->SharedCredentials(account).read()?.let{register(account,it)}}}}
     fun newToken(c: Context,token: String) {device(c).edit().putString("token",token).apply();Accounts.contexts(c).forEach{prefs(it).edit().remove("registered").apply()};SharedJobs.immediate(c)}
 }
 class PeygirMessagingService: FirebaseMessagingService() {
@@ -96,10 +100,10 @@ class PeygirMessagingService: FirebaseMessagingService() {
         val event=data["eventId"].orEmpty()
         val eventKey=if(company.isEmpty()) event else "$company|$event"
         val recent=received.getString("recent","").orEmpty().split('\n')
-        if(event.isBlank() || eventKey in recent) {SharedJobs.immediate(this);return}
+        if(event.isBlank() || eventKey in recent) {SharedJobs.immediate(account);return}
         if(!CompanyPush.shouldNotify(data["kind"],UserOptions.read(account).updates)) {
             received.edit().putString("recent",(recent.filter{it.isNotBlank()}+eventKey).takeLast(200).joinToString("\n")).apply()
-            SharedJobs.immediate(this);return
+            SharedJobs.immediate(account);return
         }
         if(SharedCredentials(account).alerts() && NotificationManagerCompat.from(this).areNotificationsEnabled()) {
             val manager=getSystemService(NotificationManager::class.java)
@@ -110,7 +114,7 @@ class PeygirMessagingService: FirebaseMessagingService() {
             val notification=NotificationCompat.Builder(this,"company_updates").setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText("برای مشاهدهٔ اطلاعات تازه، پیگیر را باز کنید.").setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).addExtras(android.os.Bundle().apply{putString(Accounts.EXTRA,Accounts.id(account))}).build()
             runCatching {manager.notify("push:${Accounts.id(account)}",eventKey.hashCode(),notification);if(Accounts.profile(account)!=null && Accounts.id(account)!=Accounts.active(account)) Accounts.markUnread(account,Accounts.id(account));received.edit().putString("recent",(recent.filter{it.isNotBlank()}+eventKey).takeLast(200).joinToString("\n")).apply()}
         }
-        SharedJobs.immediate(this)
+        SharedJobs.immediate(account)
     }
 }
 

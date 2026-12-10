@@ -45,7 +45,7 @@ import java.time.LocalTime
     fun reschedule() {Reminders.background {runCatching {Reminders.process(context)}}}
     fun updateTimes(value: List<LocalTime>) {times=value.distinct().sorted();prefs.edit().putString("times",times.joinToString(",")).apply();reschedule()}
     DisposableEffect(lifecycle) {
-        val observer=LifecycleEventObserver {_,event -> if(event==Lifecycle.Event.ON_RESUME) {notification=Reminders.allowed(context);exact=Reminders.exact(context);reschedule()}}
+        val observer=LifecycleEventObserver {_,event -> if(event==Lifecycle.Event.ON_RESUME) {notification=Reminders.allowed(context);exact=Reminders.exact(context);PushRegistration.refresh(context);reschedule()}}
         lifecycle.addObserver(observer);onDispose {lifecycle.removeObserver(observer)}
     }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {notification=Reminders.allowed(context);reschedule()}
@@ -66,7 +66,7 @@ import java.time.LocalTime
         SettingsGroup("حساب و همگام‌سازی",when(OrgAccess.role(context)){"manager"->"حساب رئیس";"deputy"->"حساب معاون";"assistant"->"حساب دستیار";else->"اتصال به شرکت"},group=="account",{group=if(group=="account") "" else "account"},"settings_account") {SharedPanel(message);CompanyAccountsPanel()}
         SettingsGroup("یادآوری‌ها",if(enabled) "مرور روزانه فعال" else "مرور روزانه خاموش",group=="notifications",{group=if(group=="notifications") "" else "notifications"},"settings_notifications") {
         ProgressReminderSettings(options,reschedule={reschedule()})
-        OptionPicker("اعلان تغییرات فضای مشترک",options.updates,UserOptions.updateModes,"option_updates"){prefs.edit().putString("push_updates",it).apply()}
+        OptionPicker("اعلان تغییرات فضای مشترک",options.updates,UserOptions.updateModes,"option_updates"){prefs.edit().putString("push_updates",it).apply();PushRegistration.refresh(context)}
         Text("رویدادهای اصلی شامل دعوت، واگذاری و درخواست تأیید رئیس است. این انتخاب روی دریافت اطلاعات، یادآوری موعدها و مرور صبح اثر ندارد.",style=MaterialTheme.typography.bodySmall)
         OptionPicker("پیش‌فرض یادآوری قبل از جلسه",options.meetingLead.toString(),UserOptions.leads.mapKeys{it.key.toString()},"option_meeting_lead"){prefs.edit().putInt("meeting_lead",it.toInt()).apply();reschedule()}
         Text("برای جلسات قابل‌مشاهده در این گوشی؛ در جزئیات هر جلسه قابل تغییر است. پیش‌فرض خاموش است.",style=MaterialTheme.typography.bodySmall)

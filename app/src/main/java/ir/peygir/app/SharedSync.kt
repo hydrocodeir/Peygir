@@ -111,7 +111,6 @@ internal object SharedSync {
     val revision=MutableStateFlow(0L)
     val working=MutableStateFlow(false)
     private val worker=Executors.newFixedThreadPool(3)
-    private val running=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val locks=java.util.concurrent.ConcurrentHashMap<String,Any>()
     private val deliveryLocks=java.util.concurrent.ConcurrentHashMap<String,Any>()
     private fun profileKey(c: Context)=Accounts.id(c).ifEmpty{if(Accounts.profile(c,Accounts.LEGACY)!=null) Accounts.LEGACY else ""}
@@ -152,6 +151,7 @@ internal object SharedSync {
         val scoped=Accounts.context(context)
         synchronized(profileLock(scoped)) {
         withDelivery(scoped) {
+        SharedJobs.cancelEvent(scoped)
         val credentials=SharedCredentials(scoped);val session=runCatching{credentials.read()}.getOrNull()
         if(Accounts.profile(scoped)!=null || session?.userId?.isNotBlank()==true) {
             Reminders.cancel(scoped);SharedStore(Store.get(scoped)).clearScopedData(detachBinding=true);Accounts.cancelNotifications(scoped);Store.get(scoped).externalChanges.value++
@@ -168,19 +168,15 @@ internal object SharedSync {
     }
     fun request(context: Context,force: Boolean=true) {
         val first=Accounts.context(context).applicationContext
-        (listOf(first)+Accounts.contexts(first)).distinctBy{Accounts.id(it)}.forEach {app->
-            val id=Accounts.id(app)
-            if(SharedCredentials(app).connected() && !app.getSharedPreferences("shared_status",0).getBoolean("auth_expired",false) && (force || tracker(app).due()) && running.add(id)) {
-                worker.execute {try {if(!perform(app) && !app.getSharedPreferences("shared_status",0).getBoolean("auth_expired",false)) SharedJobs.immediate(app)} finally {running.remove(id)}}
-            }
-        }
+        val accounts=Accounts.explicit(context)?.let{listOf(Accounts.context(first,it))} ?: Accounts.contexts(first)
+        accounts.filter {app->SharedCredentials(app).connected() && !app.getSharedPreferences("shared_status",0).getBoolean("auth_expired",false) && (force || tracker(app).due())}
+            .forEach(SharedJobs::event)
     }
     fun performAll(context: Context,force: Boolean=true): Boolean {
         val first=Accounts.context(context)
         val contexts=(listOf(first)+Accounts.contexts(context)).distinctBy{Accounts.id(it)}
         var ok=true
         contexts.forEach {c->if(SharedCredentials(c).connected() && (force || tracker(c).due())) {if(!perform(c) && !c.getSharedPreferences("shared_status",0).getBoolean("auth_expired",false)) ok=false}}
-        if(!ok) SharedJobs.immediate(context)
         return ok
     }
     fun perform(source: Context,credentialFactory: (Context)->SharedCredentials={SharedCredentials(it)},transportFactory: (SharedSession)->SharedTransport={SharedHttp(it.endpoint,it.token,it.company)}): Boolean = synchronized(profileLock(Accounts.context(source))) {performLocked(source,credentialFactory,transportFactory)}
@@ -223,26 +219,58 @@ internal object SharedSync {
 }
 internal object SharedJobs {
     const val PERIODIC=7001
+    private const val EVENT_BASE=100_000
+    internal const val ACCOUNT_EXTRA="sync_account"
+    private fun eventId(context: Context)=EVENT_BASE+(Accounts.id(context).hashCode() and 0x3fffffff)
     fun schedule(context: Context) {
         if(Accounts.contexts(context).none{SharedCredentials(it).connected()}) return
         val service=ComponentName(context,SharedJobService::class.java)
         val scheduler=context.getSystemService(JobScheduler::class.java)
+        scheduler.cancel(7002) // Remove the single-account job used by older app versions.
         if(scheduler.getPendingJob(PERIODIC)==null)
             scheduler.schedule(JobInfo.Builder(PERIODIC,service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
     }
-    fun immediate(context: Context) {
-        if(Accounts.contexts(context).none{SharedCredentials(it).connected()}) return
-        val b=JobInfo.Builder(7002,ComponentName(context,SharedJobService::class.java)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-        if(android.os.Build.VERSION.SDK_INT>=31) b.setExpedited(true) else b.setMinimumLatency(0)
-        context.getSystemService(JobScheduler::class.java).schedule(b.build())
+    /** Durable, network-constrained work coalesces bursts for this company only. */
+    fun event(context: Context) {
+        val targets=Accounts.explicit(context)?.let{listOf(Accounts.context(context,it))} ?: Accounts.contexts(context)
+        targets.filter{SharedCredentials(it).connected()}.forEach{scheduleEvent(it,false)}
     }
-    fun cancel(context: Context) {context.getSystemService(JobScheduler::class.java).cancel(PERIODIC);context.getSystemService(JobScheduler::class.java).cancel(7002)}
+    private fun scheduleEvent(context: Context,urgent: Boolean) {
+        val builder=JobInfo.Builder(eventId(context),ComponentName(context,SharedJobService::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+            .setExtras(android.os.PersistableBundle().apply{putString(ACCOUNT_EXTRA,Accounts.id(context))})
+        if(urgent && android.os.Build.VERSION.SDK_INT>=31) builder.setExpedited(true)
+        else builder.setOverrideDeadline(5000).setMinimumLatency(if(urgent) 0 else 750).setPersisted(true)
+        context.getSystemService(JobScheduler::class.java).schedule(builder.build())
+    }
+    fun immediate(context: Context) {
+        val targets=Accounts.explicit(context)?.let{listOf(Accounts.context(context,it))} ?: Accounts.contexts(context)
+        targets.filter{SharedCredentials(it).connected()}.forEach{scheduleEvent(it,true)}
+    }
+    fun cancelEvent(context: Context) {context.getSystemService(JobScheduler::class.java).apply{cancel(eventId(context));cancel(7002)}}
+    fun cancel(context: Context) {
+        val scheduler=context.getSystemService(JobScheduler::class.java)
+        scheduler.cancel(PERIODIC);scheduler.cancel(7002)
+        val targets=Accounts.explicit(context)?.let{listOf(Accounts.context(context,it))} ?: Accounts.contexts(context)
+        targets.forEach{scheduler.cancel(eventId(it))}
+    }
 }
 class SharedJobService: JobService() {
     private val worker=Executors.newSingleThreadExecutor()
-    private var active: java.util.concurrent.Future<*>?=null
-    private var stopped=AtomicBoolean(false)
-    override fun onStartJob(params: JobParameters): Boolean {val flag=AtomicBoolean(false);stopped=flag;active=worker.submit{val ok=SharedSync.performAll(applicationContext);if(!flag.get()) jobFinished(params,!ok)};return true}
-    override fun onStopJob(params: JobParameters): Boolean {stopped.set(true);active?.cancel(true);return true}
-    override fun onDestroy() {worker.shutdown();super.onDestroy()}
+    private class Active(val stopped: AtomicBoolean) {@Volatile var future: java.util.concurrent.Future<*>?=null}
+    private val active=java.util.concurrent.ConcurrentHashMap<JobParameters,Active>()
+    override fun onStartJob(params: JobParameters): Boolean {
+        val stopped=AtomicBoolean(false)
+        val job=Active(stopped);active[params]=job
+        job.future=worker.submit {
+            val accountId=params.extras.getString(SharedJobs.ACCOUNT_EXTRA)
+            val ok=if(stopped.get()) true else if(accountId==null) SharedSync.performAll(applicationContext) else SharedSync.perform(Accounts.context(applicationContext,accountId))
+            if(!stopped.get()) jobFinished(params,params.jobId!=SharedJobs.PERIODIC && !ok)
+            active.remove(params)
+        }
+        return true
+    }
+    override fun onStopJob(params: JobParameters): Boolean {active.remove(params)?.let{it.stopped.set(true);it.future?.cancel(true)};return true}
+    override fun onDestroy() {active.values.forEach{it.stopped.set(true);it.future?.cancel(true)};active.clear();worker.shutdownNow();super.onDestroy()}
 }

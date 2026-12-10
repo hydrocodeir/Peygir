@@ -16,6 +16,7 @@ async function fixture(fn) {
     await db.exec(await readFile('migrations/0006_midpoint.sql','utf8'));
     await db.exec(await readFile('migrations/0007_meeting_creator.sql','utf8'));
     await db.exec(await readFile('migrations/0004_push_accounts.sql','utf8'));
+    await db.exec(await readFile('migrations/0008_push_sync_priority.sql','utf8'));
     const ws=uuid(),other=uuid(),users={};
     for(const w of [ws,other]) await db.prepare('INSERT INTO workspaces VALUES(?,?)').bind(w,'Company').run();
     for(const [name,role,workspace] of [['assistant','assistant',ws],['manager','manager',ws],['a','deputy',ws],['b','deputy',ws],['foreign','deputy',other]]) {

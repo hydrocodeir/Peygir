@@ -187,10 +187,10 @@ class MainActivity : ComponentActivity() {
             revision++;calendarFocus++
             withContext(Dispatchers.IO) {runCatching {Reminders.process(context);ReviewWidget.updateAll(context)}}
             SharedJobs.schedule(context);ServerNetwork.observe(context)
+            SharedSync.request(context)
             while(isActive) {
                 today=LocalDate.now().toEpochDay()
                 minuteNow=calendarClock().toLocalTime().truncatedTo(ChronoUnit.MINUTES)
-                SharedSync.request(context,force=false)
                 delay(5_000)
             }
         }

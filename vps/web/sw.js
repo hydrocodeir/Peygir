@@ -1,4 +1,4 @@
-const CACHE = "peygir-shell-4.11.3-workflow";
+const CACHE = "peygir-shell-4.11.4-workflow";
 const SHELL = [
   "/app/",
   "/app/index.html",

@@ -1,0 +1,2 @@
+ALTER TABLE push_devices ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE push_accounts ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 1;
