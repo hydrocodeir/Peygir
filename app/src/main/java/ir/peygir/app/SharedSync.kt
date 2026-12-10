@@ -221,7 +221,7 @@ internal object SharedJobs {
     const val PERIODIC=7001
     private const val EVENT_BASE=100_000
     internal const val ACCOUNT_EXTRA="sync_account"
-    private fun eventId(context: Context)=EVENT_BASE+(Accounts.id(context).hashCode() and 0x3fffffff)
+    internal fun eventJobId(context: Context)=EVENT_BASE+(Accounts.id(context).hashCode() and 0x3fffffff)
     fun schedule(context: Context) {
         if(Accounts.contexts(context).none{SharedCredentials(it).connected()}) return
         val service=ComponentName(context,SharedJobService::class.java)
@@ -236,7 +236,7 @@ internal object SharedJobs {
         targets.filter{SharedCredentials(it).connected()}.forEach{scheduleEvent(it,false)}
     }
     private fun scheduleEvent(context: Context,urgent: Boolean) {
-        val builder=JobInfo.Builder(eventId(context),ComponentName(context,SharedJobService::class.java))
+        val builder=JobInfo.Builder(eventJobId(context),ComponentName(context,SharedJobService::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .setExtras(android.os.PersistableBundle().apply{putString(ACCOUNT_EXTRA,Accounts.id(context))})
@@ -248,12 +248,12 @@ internal object SharedJobs {
         val targets=Accounts.explicit(context)?.let{listOf(Accounts.context(context,it))} ?: Accounts.contexts(context)
         targets.filter{SharedCredentials(it).connected()}.forEach{scheduleEvent(it,true)}
     }
-    fun cancelEvent(context: Context) {context.getSystemService(JobScheduler::class.java).apply{cancel(eventId(context));cancel(7002)}}
+    fun cancelEvent(context: Context) {context.getSystemService(JobScheduler::class.java).apply{cancel(eventJobId(context));cancel(7002)}}
     fun cancel(context: Context) {
         val scheduler=context.getSystemService(JobScheduler::class.java)
         scheduler.cancel(PERIODIC);scheduler.cancel(7002)
         val targets=Accounts.explicit(context)?.let{listOf(Accounts.context(context,it))} ?: Accounts.contexts(context)
-        targets.forEach{scheduler.cancel(eventId(it))}
+        targets.forEach{scheduler.cancel(eventJobId(it))}
     }
 }
 class SharedJobService: JobService() {

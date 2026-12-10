@@ -126,7 +126,7 @@ class MeetingAlertsTest {
         fun event(kind: String,id: String=kind)=RemoteMessage.Builder("server").setData(mapOf("userId" to "u","company" to "company-a","kind" to kind,"recordId" to kind,"eventId" to id)).build()
         try {
             service.get().onMessageReceived(event("meeting"));service.get().onMessageReceived(event("task"));assertTrue(manager.activeNotifications.isEmpty())
-            assertNotNull(c.getSystemService(android.app.job.JobScheduler::class.java).getPendingJob(7002))
+            assertNotNull(c.getSystemService(android.app.job.JobScheduler::class.java).getPendingJob(SharedJobs.eventJobId(c)))
             listOf("invitation","assignment","review").forEach{service.get().onMessageReceived(event(it))}
             assertEquals(3,manager.activeNotifications.size)
             c.getSharedPreferences("settings",0).edit().putString("push_updates","all").commit()
