@@ -347,8 +347,12 @@ class UiFlowTest {
         compose.setContent {PeygirApp(widgetLaunch=request.value,consume={request.value=null})}
         compose.waitUntil(15000) {compose.onAllNodesWithText("عنوان جلسه *").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithText("عنوان جلسه *").performTextInput("جلسه از ویجت")
-        compose.onNodeWithTag("meeting_start_time").performScrollTo().performClick()
+        compose.onNodeWithTag("meeting_start_time").performScrollTo()
+        compose.waitForIdle()
+        compose.onNodeWithTag("meeting_start_time").performClick()
+        compose.waitUntil(5000) {(org.robolectric.shadows.ShadowDialog.getLatestDialog() as? android.app.TimePickerDialog)?.isShowing==true}
         compose.runOnIdle {val dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.TimePickerDialog;dialog.updateTime(9,0);dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()}
+        compose.waitForIdle()
         compose.onNodeWithText("ذخیره",substring=false).performClick()
         compose.waitUntil(15000) {store.snapshot().meetings.size==1}
         assertEquals(day,store.snapshot().meetings.single().date)
