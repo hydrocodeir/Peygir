@@ -75,14 +75,47 @@ export function androidUpdate(request, dataDir) {
   }
   if (stat.size < 1 || stat.size > 1073741824)
     throw new ApiError(503, "فایل به‌روزرسانی معتبر نیست.");
+  const etag=`"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+  const modified=new Date(stat.mtimeMs).toUTCString();
+  let range=null;
+  const requested=request.headers.get("range");
+  const ifRange=request.headers.get("if-range");
+  const ifRangeMatches=!ifRange || ifRange===etag || (Number.isFinite(Date.parse(ifRange)) && Date.parse(ifRange)>=Math.trunc(stat.mtimeMs/1000)*1000);
+  if(requested && ifRangeMatches) {
+    const match=/^bytes=(\d*)-(\d*)$/.exec(requested.trim());
+    if(match && (match[1] || match[2])) {
+      let start,end;
+      if(!match[1]) {
+        const suffix=Number(match[2]);
+        if(!Number.isSafeInteger(suffix) || suffix<=0) start=stat.size;
+        else {start=Math.max(0,stat.size-suffix);end=stat.size-1;}
+      } else {
+        start=Number(match[1]);end=match[2]?Number(match[2]):stat.size-1;
+        if(!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start>=stat.size || end<start) start=stat.size;
+        else end=Math.min(end,stat.size-1);
+      }
+      if(start>=stat.size) return new Response(null,{status:416,headers:{"Accept-Ranges":"bytes","Content-Range":`bytes */${stat.size}`,"Content-Length":"0"}});
+      range={start,end};
+    }
+  }
+  const start=range?.start ?? 0;
+  const end=range?.end ?? stat.size-1;
+  const length=end-start+1;
+  const headers={
+    "Content-Type":"application/vnd.android.package-archive",
+    "Content-Length":String(length),
+    "Content-Disposition":`attachment; filename="${match[1]}"`,
+    "Accept-Ranges":"bytes",
+    "Cache-Control":"public, max-age=31536000, immutable",
+    "ETag":etag,
+    "Last-Modified":modified,
+    ...(range?{"Content-Range":`bytes ${start}-${end}/${stat.size}`}:{})
+  };
   return new Response(
-    request.method === "HEAD" ? null : Readable.toWeb(createReadStream(file)),
+    request.method === "HEAD" ? null : Readable.toWeb(createReadStream(file,{start,end,highWaterMark:1024*1024})),
     {
-      headers: {
-        "Content-Type": "application/vnd.android.package-archive",
-        "Content-Length": String(stat.size),
-        "Content-Disposition": `attachment; filename="${match[1]}"`,
-      },
+      status:range?206:200,
+      headers,
     },
   );
 }

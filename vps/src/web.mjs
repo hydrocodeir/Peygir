@@ -310,7 +310,7 @@ export function createWebApplication({
       return json({
         publicKey: keys.public_key,
         timeZone: "Asia/Tehran",
-        version: "4.11.4",
+        version: "4.11.5",
       });
     if (path === "/app/api/accounts" && request.method === "GET") {
       const profiles = [];
