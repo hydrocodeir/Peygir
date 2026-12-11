@@ -69,16 +69,17 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
     Column(Modifier.fillMaxSize().testTag("meeting_calendar")) {
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp).testTag("section_swipe_2"),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                listOf("MONTH" to "ماهانه","WEEK" to "هفتگی","DAY" to "روزانه").forEach{(key,label)->
+                listOf("MONTH" to "ماهانه","WEEK" to "هفتگی").forEach{(key,label)->
                     FilterChip(mode==key,{mode=key},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)},modifier=Modifier.weight(1f).testTag("meeting_mode_$key"))
                 }
             }
+            IconButton(onClick={mode="DAY"},modifier=Modifier.testTag("meeting_mode_DAY").semantics{selected=mode=="DAY"}) {
+                Surface(shape=RoundedCornerShape(14.dp),color=if(mode=="DAY") MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface) {
+                    Box(Modifier.size(40.dp),contentAlignment=Alignment.Center){Icon(Icons.Outlined.CalendarToday,"نمایش روزانه",tint=if(mode=="DAY") MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)}
+                }
+            }
             IconButton(onClick={searchOpen=true},modifier=Modifier.testTag("meeting_search_button")){Icon(Icons.Outlined.Search,"جست‌وجوی جلسات")}
-        }
-        if(!deputy) FilledTonalButton(onClick={add(day)},modifier=Modifier.padding(horizontal=16.dp).testTag("meeting_new")) {
-            Icon(Icons.Outlined.Add,null,Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("جلسهٔ جدید")
+            if(!deputy) IconButton(onClick={add(day)},modifier=Modifier.testTag("meeting_new")){Icon(Icons.Outlined.Add,"ثبت جلسه")}
         }
         run {
             // Like daily review, the header stays still and only the day's meeting list turns.
@@ -87,7 +88,7 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
                     IconButton(onClick={move(-1)},enabled=day>min){Icon(Icons.AutoMirrored.Outlined.ArrowBack,if(mode=="WEEK") "هفتهٔ قبل" else "روز قبل")}
                     TextButton(onClick={picker=true},modifier=Modifier.weight(1f)){Text(Solar.label(date),fontWeight=FontWeight.Bold);Spacer(Modifier.width(4.dp));Icon(Icons.Outlined.ExpandMore,null,Modifier.size(18.dp))}
                     IconButton(onClick={move(1)},enabled=day<max){Icon(Icons.AutoMirrored.Outlined.ArrowForward,if(mode=="WEEK") "هفتهٔ بعد" else "روز بعد")}
-                    TextButton(onClick={go(LocalDate.now().toEpochDay())},enabled=day!=LocalDate.now().toEpochDay()){Text("امروز")}
+                    IconButton(onClick={go(LocalDate.now().toEpochDay())},enabled=day!=LocalDate.now().toEpochDay()){Icon(Icons.Outlined.Today,"رفتن به امروز")}
                 }
                 HorizontalDivider(Modifier.padding(horizontal=16.dp))
             }
@@ -95,17 +96,9 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
                 if(mode=="DAY") {
                     val agenda=remember(data.meetings,day){data.meetings.filter{it.date==day}.sortedWith(MeetingSchedule.order)}
                     var showAgenda by rememberSaveable {mutableStateOf(false)}
-                    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp).testTag("meeting_day_agenda")) {
-                        if(agenda.isEmpty()) Text(if(day==LocalDate.now().toEpochDay()) "برای امروز جلسه‌ای ثبت نشده" else "برای این روز جلسه‌ای ثبت نشده",style=MaterialTheme.typography.bodyMedium)
-                        else {
-                            agenda.take(2).forEach { meeting->
-                                TextButton(onClick={open(meeting.id)}) {
-                                    Text("${meeting.clockLabel()}  ${if(meeting.reserved) "رزرو: " else ""}${meeting.title}",maxLines=2,overflow=TextOverflow.Ellipsis)
-                                }
-                            }
-                            if(agenda.size>2) TextButton(onClick={showAgenda=true}) {
-                                CountLabel("همهٔ جلسات این روز",agenda.size)
-                            }
+                    if(agenda.size>2) {
+                        TextButton(onClick={showAgenda=true},modifier=Modifier.align(Alignment.End).heightIn(min=32.dp).padding(horizontal=8.dp),contentPadding=PaddingValues(horizontal=8.dp,vertical=0.dp)) {
+                            CountLabel("جلسات این روز",agenda.size,style=MaterialTheme.typography.labelSmall)
                         }
                     }
                     if(showAgenda) AlertDialog(

@@ -464,7 +464,6 @@ class MainActivity : ComponentActivity() {
     val tasks=data.tasks.filter{it.meetingId==id}.sortedWith(Presentation.order(today,role))
     var more by rememberSaveable(id){mutableStateOf(false)}
     val names=people.filter{it.id in m.attendees}.map{it.name}+m.guests
-    val summary=names.take(2).joinToString("، ")
     LazyColumn(contentPadding=PaddingValues(16.dp,8.dp,16.dp,24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         item {Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Row(Modifier.testTag("section_swipe_2"),verticalAlignment=Alignment.Top) {Text(m.title,Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold);PageActions("گزینه‌های جلسه",buildList {
@@ -474,14 +473,16 @@ class MainActivity : ComponentActivity() {
             })}
             Text("${Solar.label(LocalDate.ofEpochDay(m.date))} - ${m.clockLabel()}",style=MaterialTheme.typography.bodyMedium)
             Text("ثبت‌کنندهٔ جلسه: ${m.creator ?: "نامشخص (جلسهٔ قدیمی)"}",style=MaterialTheme.typography.bodyMedium,modifier=Modifier.testTag("meeting_creator"))
-            if(m.attendees.isNotEmpty() || m.guests.isNotEmpty()) {CountLabel("شرکت‌کنندگان",m.attendees.size+m.guests.size);if(summary.isNotBlank()) Text(summary,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall)}
+            if(names.isNotEmpty()) {
+                CountLabel("شرکت‌کنندگان",names.size)
+                Text(names.joinToString("، "),style=MaterialTheme.typography.bodyMedium,modifier=Modifier.fillMaxWidth().testTag("meeting_attendees"))
+            }
             if(m.reserved) Text("جلسه رزرو است؛ برای ثبت مصوبه ابتدا رزرو را بردارید.",color=ReservationColors.ink,modifier=Modifier.background(ReservationColors.background).padding(8.dp))
             if(!deputy && !m.reserved) Button(onClick=add,modifier=Modifier.fillMaxWidth()){Icon(Icons.Outlined.Add,null);Spacer(Modifier.width(6.dp));Text("ثبت مصوبه")}
             MoreDetails(more,{more=!more},"meeting_detail_more")
             if(more) {
                 if(reminderChange!=null) MeetingAlertPicker(m.alertMinutes,reminderChange)
                 if(m.location.isNotBlank()) Text("محل: ${m.location}")
-                if(names.isNotEmpty()) Text(names.joinToString("، "))
                 if(m.notes.isNotBlank()) Text(m.notes)
                 if(m.repeat!="NONE") Text("تکرار: ${MeetingRecurrence.labels[m.repeat] ?: m.repeat}",style=MaterialTheme.typography.bodySmall)
                 val audio=data.recordings.count{it.meetingId==id}
