@@ -396,7 +396,7 @@ export function createWebApplication({
       return result;
     }
     const m = path.match(
-      /^\/app\/api\/profiles\/([a-f0-9-]{36})\/(sync|users|logout|push|preferences)$/,
+      /^\/app\/api\/profiles\/([a-f0-9-]{36})\/(sync|users|bale-settings|logout|push|preferences)$/,
     );
     if (!m || request.method !== "POST")
       throw new ApiError(404, "مسیر پیدا نشد");
@@ -410,11 +410,11 @@ export function createWebApplication({
       result.headers.set("Set-Cookie", cookie(p.id, ""));
       return result;
     }
-    if (action === "sync" || action === "users")
+    if (action === "sync" || action === "users" || action === "bale-settings")
       return proxy(
         c.code,
         token,
-        action === "sync" ? "/v2/sync" : "/v2/users",
+        action === "sync" ? "/v2/sync" : action === "users" ? "/v2/users" : "/v2/bale-settings",
         b,
         ip,
       );

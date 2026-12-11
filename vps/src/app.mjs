@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {Registry,equal} from './registry.mjs';
 import {instanceLock} from './database.mjs';
 import worker,{ApiError,body,json} from '../../cloudflare/src/worker.mjs';
-import {flushPush} from '../../cloudflare/src/organization.mjs';
+import {flushPush,flushBale} from '../../cloudflare/src/organization.mjs';
 import {createWebApplication} from './web.mjs';
 import {androidUpdate} from './updates.mjs';
 
@@ -86,7 +86,7 @@ export async function createApp({dataDir,publicOrigin,bootstrap,fcmService=null,
     },
     async sweep() {
       if(stopping || sweepRunning)return;sweepRunning=true;
-      try {for(const c of registry.list().filter(c=>c.active)){const lease=registry.lease(c);try{if(fcm)await flushPush(environment(lease,c));await web.flushCompany(lease,c,{scheduled:true});}finally{lease.release();}}}finally{sweepRunning=false;}
+      try {for(const c of registry.list().filter(c=>c.active)){const lease=registry.lease(c);try{if(fcm)await flushPush(environment(lease,c));await flushBale(environment(lease,c));await web.flushCompany(lease,c,{scheduled:true});}finally{lease.release();}}}finally{sweepRunning=false;}
     },
     async close() {stopping=true;await Promise.allSettled([...pending]);while(sweepRunning)await new Promise(r=>setTimeout(r,10));registry.close();unlock();}
   };

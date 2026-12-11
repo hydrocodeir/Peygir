@@ -3203,6 +3203,7 @@ async function settings() {
       el("strong", {}, p.name),
       el("small", {}, p.companyName + " - " + C.roles[p.role]),
       C.admin(p) ? button("مدیریت کاربران", userManagement, "outline") : null,
+      C.admin(p) ? button("تنظیم بازوی بله", baleSettings, "outline") : null,
       button("تغییر شرکت", accountPicker, "outline"),
       button(
         "خروج از این حساب",
@@ -3436,8 +3437,17 @@ async function userManagement() {
   q.addEventListener("input", paint);
   await show();
 }
+async function baleSettings() {
+  const p=state.profile,m=modal("بازوی بله",{sheet:true});
+  try {
+    const data=await S.api(p,"bale-settings",{action:"get"}),s=data.settings;
+    const enabled=input("bale-enabled","",{type:"checkbox",checked:s.enabled}),token=input("bale-token","",{type:"password",dir:"ltr",autocomplete:"new-password",placeholder:s.configured?"توکن ثبت شده؛ برای نگه‌داشتن خالی بگذارید":"توکن ربات"}),group=input("bale-group",s.groupChatId,{dir:"ltr",placeholder:"شناسهٔ عددی گروه یا کانال"}),meetings=input("bale-meetings","",{type:"checkbox",checked:s.announceMeetings}),resolutions=input("bale-resolutions","",{type:"checkbox",checked:s.announceResolutions}),attendees=input("bale-attendees","",{type:"checkbox",checked:s.dmAttendees}),assignees=input("bale-assignees","",{type:"checkbox",checked:s.dmAssignees}),meetingTemplate=el("textarea",{name:"bale-meeting-template",value:s.meetingTemplate,rows:5}),resolutionTemplate=el("textarea",{name:"bale-resolution-template",value:s.resolutionTemplate,rows:5});
+    m.body.append(el("p",{class:"help"},"برای پیام خصوصی، افراد باید ابتدا به ربات پیام بدهند و شناسهٔ گفت‌وگوی عددی‌شان ثبت شود. متغیرهای قالب جلسه: {title}، {date}، {time}، {location}. مصوبه: {title}، {owner}، {due}."),el("p",{class:"help"},`صف ارسال: ${C.fa(data.delivery.pending)} در انتظار، ${C.fa(data.delivery.failed)} ناموفق${data.delivery.lastError?` - ${data.delivery.lastError}`:""}`),el("label",{class:"switch-label"},"فعال‌سازی بازوی بله",enabled),field("توکن ربات",token),field("شناسهٔ گروه/کانال",group),el("label",{class:"switch-label"},"اعلان ثبت جلسه در گروه",meetings),el("label",{class:"switch-label"},"اعلان مصوبه در گروه",resolutions),el("label",{class:"switch-label"},"پیام خصوصی به شرکت‌کنندگان جلسه",attendees),el("label",{class:"switch-label"},"پیام خصوصی به مسئول مصوبه",assignees),field("قالب پیام جلسه",meetingTemplate),field("قالب پیام مصوبه",resolutionTemplate),button("بررسی اتصال ربات",async()=>{try{const r=await S.api(p,"bale-settings",{action:"test",token:token.value||undefined});toast("اتصال برقرار است: "+r.botName);}catch(err){fail(err);}},"outline"),button("ذخیرهٔ تنظیمات بله",async()=>{try{await S.api(p,"bale-settings",{enabled:enabled.checked,token:token.value||undefined,groupChatId:group.value,announceMeetings:meetings.checked,announceResolutions:resolutions.checked,dmAttendees:attendees.checked,dmAssignees:assignees.checked,meetingTemplate:meetingTemplate.value,resolutionTemplate:resolutionTemplate.value});token.value="";toast("تنظیمات بله ذخیره شد");}catch(err){fail(err);}},"tonal"));
+  } catch(e) {fail(e);}
+}
 function userForm(user, reload) {
   const name = input("name", user?.name || "", { maxlength: 200 }),
+    baleChatId=input("baleChatId",user?.baleChatId||"",{dir:"ltr",inputmode:"numeric",placeholder:"اختیاری"}),
     username = input("username", user?.username || "", {
       dir: "ltr",
       autocapitalize: "none",
@@ -3475,6 +3485,7 @@ function userForm(user, reload) {
           name: name.value.trim(),
           username: username.value.trim().toLowerCase(),
           role: role.value,
+          baleChatId: baleChatId.value.trim(),
         },
         r = await S.api(state.profile, "users", payload);
       password.value = "";
@@ -3492,6 +3503,7 @@ function userForm(user, reload) {
     field("نام", name),
     field("نام کاربری", username),
     field("نقش", role),
+    field("شناسهٔ گفت‌وگوی بله (اختیاری)",baleChatId),
   );
   if (!user) m.body.append(field("رمز - حداقل ۱۲ نویسه", password));
   else

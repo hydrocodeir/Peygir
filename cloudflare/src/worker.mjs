@@ -1,4 +1,4 @@
-import {organizationRoute, flushPush} from './organization.mjs';
+import {organizationRoute, flushPush, flushBale} from './organization.mjs';
 const encoder = new TextEncoder();
 export const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const kinds = new Set(['meeting', 'task', 'followup', 'history']);
@@ -107,7 +107,7 @@ async function sync(request,env,user) {
   return json({results,changes:rows.results.map(r=>({...record(r),seq:r.seq})),cursor:rows.results.at(-1)?.seq ?? b.cursor,hasMore:rows.results.length===200});
 }
 export default {
-  async scheduled(event,env,ctx) {ctx.waitUntil(flushPush(env));},
+  async scheduled(event,env,ctx) {ctx.waitUntil(Promise.allSettled([flushPush(env),flushBale(env)]));},
   async fetch(request,env,ctx) {
     try {
       const url=new URL(request.url);

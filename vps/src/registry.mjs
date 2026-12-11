@@ -15,6 +15,13 @@ function ensurePushNotificationColumn(db) {
     if(!columns.has('notify_enabled')) db.exec(`ALTER TABLE ${table} ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 1`);
   }
 }
+function ensureBaleSchema(db) {
+  if(!new Set(db.prepare('PRAGMA table_info(users)').all().map(row=>row.name)).has('bale_chat_id')) db.exec('ALTER TABLE users ADD COLUMN bale_chat_id TEXT');
+  db.exec(`CREATE TABLE IF NOT EXISTS bale_settings(workspace TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,enabled INTEGER NOT NULL DEFAULT 0,token TEXT NOT NULL DEFAULT '',group_chat_id TEXT NOT NULL DEFAULT '',announce_meetings INTEGER NOT NULL DEFAULT 1,announce_resolutions INTEGER NOT NULL DEFAULT 1,dm_attendees INTEGER NOT NULL DEFAULT 1,dm_assignees INTEGER NOT NULL DEFAULT 1,meeting_template TEXT NOT NULL DEFAULT '📅 جلسهٔ جدید: {title}\nتاریخ: {date}\nساعت: {time}\nمکان: {location}',resolution_template TEXT NOT NULL DEFAULT '📝 مصوبهٔ جدید: {title}\nمسئول: {owner}\nمهلت: {due}');
+    CREATE TABLE IF NOT EXISTS bale_outbox(id TEXT PRIMARY KEY,workspace TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,message TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '');
+    CREATE INDEX IF NOT EXISTS bale_outbox_pending ON bale_outbox(delivered,next_attempt,created);`);
+  if(!new Set(db.prepare('PRAGMA table_info(bale_outbox)').all().map(row=>row.name)).has('last_error')) db.exec("ALTER TABLE bale_outbox ADD COLUMN last_error TEXT NOT NULL DEFAULT ''");
+}
 export class Registry {
   constructor(dataDir) {
     this.dataDir=dataDir;this.tenantDir=join(dataDir,'tenants');mkdirSync(this.tenantDir,{recursive:true,mode:0o700});
@@ -55,7 +62,7 @@ export class Registry {
     let entry=this.pool.get(company.id);
     if(!entry) {
       if(!/^[a-f0-9-]{36}$/.test(company.id) || !existsSync(join(this.tenantDir,company.id+'.sqlite'))) throw new ApiError(503,'پایگاه شرکت آماده نیست.');
-      entry={db:openDatabase(join(this.tenantDir,company.id+'.sqlite')),refs:0,last:Date.now()};for(const sql of migrations.slice(2)) entry.db.exec(sql);ensurePushNotificationColumn(entry.db);entry.d1=new SqliteD1(entry.db);this.pool.set(company.id,entry);
+      entry={db:openDatabase(join(this.tenantDir,company.id+'.sqlite')),refs:0,last:Date.now()};for(const sql of migrations.slice(2)) entry.db.exec(sql);ensurePushNotificationColumn(entry.db);ensureBaleSchema(entry.db);entry.d1=new SqliteD1(entry.db);this.pool.set(company.id,entry);
     }
     entry.refs++;entry.last=Date.now();
     let released=false;
@@ -69,7 +76,7 @@ export class Registry {
     // Hash before opening a file: no asynchronous operation can interleave with seeding.
     const hash=await passwordHash(password,salt);let db;
     try {
-      db=openDatabase(path);db.exec('BEGIN IMMEDIATE');for(const sql of migrations) db.exec(sql);ensurePushNotificationColumn(db);
+      db=openDatabase(path);db.exec('BEGIN IMMEDIATE');for(const sql of migrations) db.exec(sql);ensurePushNotificationColumn(db);ensureBaleSchema(db);
       db.prepare('INSERT INTO workspaces VALUES(?,?)').run(id,input.name.trim());
       db.prepare("INSERT INTO users(id,workspace,username,name,role,access_role,salt,password_hash,iterations) VALUES(?,?,?,?,'manager','manager',?,?,100000)").run(managerId,id,input.managerUsername || 'manager',input.managerName.trim(),salt,hash);
       db.prepare('INSERT INTO organization_settings VALUES(?,1)').run(id);db.exec('COMMIT');db.close();db=null;
