@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { createApp } from "../src/app.mjs";
 import { midpoint } from "../../cloudflare/src/deadline.mjs";
+import { flushBale } from "../../cloudflare/src/bale.mjs";
 import { makeBackup, restoreBackup } from "../src/maintenance.mjs";
 import {
   subscriptionValue,
@@ -130,7 +131,7 @@ const web = (app, a, action, body = {}) =>
     cookie: a.cookie,
     csrf: a.p.csrf,
   });
-async function user(app, a, name = "deputy", role = "deputy") {
+async function user(app, a, name = "deputy", role = "deputy", baleChatId) {
   const id = randomUUID(),
     r = await web(app, a, "users", {
       action: "create",
@@ -139,6 +140,7 @@ async function user(app, a, name = "deputy", role = "deputy") {
       username: name,
       password,
       role,
+      baleChatId,
     });
   assert.equal(r.status, 200, r.text);
   return id;
@@ -189,6 +191,190 @@ test("Bale connection distinguishes transport and provider errors from a rejecte
   assert.equal(unreachable.status, 502);
   assert.match(unreachable.data.error, /نتوانست به بله وصل شود/);
   assert.equal(baleFetch.mock.callCount(), 4);
+});
+const baleSettings = {
+  enabled: true,
+  token: "123:synthetic-token",
+  meetingTemplate: "جلسهٔ گروه: {title}",
+  resolutionTemplate: "مصوبهٔ گروه: {title}",
+};
+const meeting = (title, date, start, attendees, details = {}) => ({
+  title, date, start, end: start + 30, attendees, guests: [], notes: "", location: "اتاق جلسه",
+  repeat: "NONE", until: null, series: null, ...details,
+});
+function mockBaleMessages(t, respond = () => Response.json({ ok: true })) {
+  const messages = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://tapi.bale.ai/bot123:synthetic-token/sendMessage");
+    messages.push(JSON.parse(options.body));
+    return respond();
+  });
+  return messages;
+}
+async function applyBaleOperations(app, account, ...operations) {
+  const response = await web(app, account, "sync", syncBody(operations));
+  assert.equal(response.status, 200, response.text);
+  assert.equal(response.data.results.length, operations.length);
+  for (const result of response.data.results) assert.equal(result.ok, true, JSON.stringify(result));
+}
+test("Bale sends meeting and resolution lifecycle alerts to their intended recipients once", async (t) => {
+  const { app } = await setup(t);
+  const tenant = await company(app);
+  const manager = await login(app);
+  const first = await user(app, manager, "first", "deputy", "101");
+  const second = await user(app, manager, "second", "deputy", "102");
+  await user(app, manager, "uninvolved", "deputy", "103");
+  const messages = mockBaleMessages(t);
+  const settings = { ...baleSettings, groupChatId: "-300" };
+  assert.equal((await web(app, manager, "bale-settings", settings)).status, 200);
+
+  const day = officeDay();
+  const created = op("meeting", meeting("عنوان اولیه", day, 540, [first, second]));
+  const changed = op("meeting", meeting("عنوان محرمانهٔ جدید", day, 600, [second]), created.recordId, 1);
+  const cancelled = op("meeting", { ...changed.payload, cancelled: true }, created.recordId, 2);
+  const deleted = { ...op("meeting", cancelled.payload, created.recordId, 3), deleted: true };
+  await applyBaleOperations(app, manager, created, changed, cancelled, deleted);
+  await applyBaleOperations(app, manager, deleted);
+
+  const assigned = op("task", task("مصوبهٔ آزمایشی", first));
+  const revised = op("task", { ...assigned.payload, due: day + 3, status: "ACTIVE" }, assigned.recordId, 1);
+  const reassigned = op("task", { ...revised.payload, assignee: second, description: "شرح محرمانهٔ جدید" }, assigned.recordId, 2);
+  const followed = op("followup", { task: assigned.recordId, text: "نتیجه رسید", created: Date.now() });
+  const updatedFollowup = op("followup", { ...followed.payload, text: "نتیجه تصحیح شد" }, followed.recordId, 1);
+  const deletedFollowup = { ...op("followup", updatedFollowup.payload, followed.recordId, 2), deleted: true };
+  const removed = { ...op("task", reassigned.payload, assigned.recordId, 3), deleted: true };
+  await applyBaleOperations(app, manager, assigned, revised, reassigned, followed, updatedFollowup, deletedFollowup, removed);
+  await applyBaleOperations(app, manager, followed, removed);
+  await settle(app);
+
+  const forChat = (id) => messages.filter((row) => row.chat_id === id).map((row) => row.text);
+  assert.equal(forChat("101").length, 5);
+  assert.equal(forChat("102").length, 9);
+  assert.equal(forChat("103").length, 0);
+  for (const term of ["جلسه ثبت شد", "دعوت شما به جلسه لغو شد", "مصوبه ثبت شد", "وضعیت مصوبه تغییر کرد", "مصوبه از مسئولیت شما برداشته شد"])
+    assert.ok(forChat("101").some((text) => text.includes(term)), term);
+  for (const term of ["جلسه ثبت شد", "اطلاعات جلسه تغییر کرد", "جلسه لغو شد", "جلسه حذف شد", "مصوبه به شما واگذار شد", "نتیجه رسید", "نتیجهٔ پیگیری مصوبه تغییر کرد", "نتیجهٔ پیگیری مصوبه حذف شد", "مصوبه حذف شد"])
+    assert.ok(forChat("102").some((text) => text.includes(term)), term);
+  assert.doesNotMatch(forChat("101").join("\n"), /عنوان محرمانهٔ جدید|شرح محرمانهٔ جدید/);
+  assert.match(forChat("102").join("\n"), /زمان قبلی:/);
+  assert.deepEqual(forChat("-300"), ["جلسهٔ گروه: عنوان اولیه", "مصوبهٔ گروه: مصوبهٔ آزمایشی"]);
+  const lease = app.registry.lease(tenant);
+  try {
+    assert.equal(lease.db.prepare("SELECT COUNT(*) AS n FROM bale_outbox WHERE delivered=1").get().n, 16);
+  } finally { lease.release(); }
+});
+test("Bale announces only the first occurrence of each series and still includes later occurrences in the agenda", async (t) => {
+  const { app, time } = await setup(t);
+  await company(app);
+  const manager = await login(app);
+  const participant = await user(app, manager, "participant", "deputy", "101");
+  const messages = mockBaleMessages(t);
+  assert.equal((await web(app, manager, "bale-settings", { ...baleSettings, groupChatId: "-300" })).status, 200);
+
+  const day = officeDay();
+  time(officeTime(day, 21 * 60));
+  const recurring = (title, repeat, offsets) => {
+    const series = randomUUID();
+    const until = day + offsets.at(-1);
+    return offsets.map((offset) => op("meeting", meeting(title, day + offset, 540, [participant], { repeat, series, until })));
+  };
+  const daily = recurring("جلسهٔ روزانه", "DAILY", Array.from({ length: 22 }, (_, offset) => offset));
+  const weekly = recurring("جلسهٔ هفتگی", "WEEKLY", [0, 7]);
+  const monthly = recurring("جلسهٔ ماهانه", "MONTHLY", [0, 30]);
+  await applyBaleOperations(app, manager, ...daily.slice(0, 20));
+  await applyBaleOperations(app, manager, ...daily.slice(20), ...weekly, ...monthly);
+  await applyBaleOperations(app, manager, daily[0], daily[20]);
+  await settle(app);
+
+  const titles = ["جلسهٔ روزانه", "جلسهٔ هفتگی", "جلسهٔ ماهانه"];
+  const forChat = (id) => messages.filter((row) => row.chat_id === id).map((row) => row.text);
+  assert.deepEqual(forChat("101").map((text) => text.split("\n")[1]).sort(), [...titles].sort());
+  assert.deepEqual(forChat("-300").sort(), titles.map((title) => "جلسهٔ گروه: " + title).sort());
+  const firstDate = new Intl.DateTimeFormat("fa-IR", { dateStyle: "medium", timeZone: "UTC" })
+    .format(day * 86400000);
+  assert.ok(forChat("101").every((text) => text.includes(firstDate)));
+
+  time(officeTime(day, 22 * 60));
+  await app.sweep();
+  assert.equal(forChat("101").length, 4);
+  assert.match(forChat("101").at(-1), /برنامهٔ جلسات شما[\s\S]*جلسهٔ روزانه/);
+  const changed = daily[1];
+  await applyBaleOperations(app, manager,
+    op("meeting", { ...changed.payload, start: 600, end: 630 }, changed.recordId, 1));
+  await settle(app);
+  assert.match(forChat("101").at(-1), /اطلاعات جلسه تغییر کرد/);
+  assert.equal(forChat("-300").length, 3);
+});
+test("Bale builds each next-day agenda at 22:00 Tehran in chronological order and sends it once", async (t) => {
+  const { app, time } = await setup(t);
+  await company(app);
+  const manager = await login(app);
+  const first = await user(app, manager, "first", "deputy", "101");
+  const second = await user(app, manager, "second", "deputy", "102");
+  const idle = await user(app, manager, "idle", "deputy", "103");
+  const unmapped = await user(app, manager, "unmapped");
+  const messages = mockBaleMessages(t);
+  const settings = { ...baleSettings, dmAttendees: false };
+  assert.equal((await web(app, manager, "bale-settings", settings)).status, 200);
+  assert.equal((await web(app, manager, "bale-settings", { action: "get" })).data.settings.nightlyAgenda, true);
+
+  const day = officeDay();
+  const late = op("meeting", meeting("جلسهٔ عصر", day + 1, 960, [first, unmapped], { reserved: true }));
+  const shared = op("meeting", meeting("جلسهٔ مشترک صبح", day + 1, 480, [first, second]));
+  const onlySecond = op("meeting", meeting("جلسهٔ اختصاصی نفر دوم", day + 1, 720, [second]));
+  const cancelled = op("meeting", meeting("جلسهٔ لغوشده", day + 1, 510, [first, idle], { cancelled: true }));
+  const deleted = op("meeting", meeting("جلسهٔ حذف‌شده", day + 1, 600, [second]));
+  const otherDay = op("meeting", meeting("جلسهٔ امروز", day, 720, [first, idle]));
+  await applyBaleOperations(app, manager, late, shared, onlySecond, cancelled, deleted, otherDay,
+    { ...op("meeting", deleted.payload, deleted.recordId, 1), deleted: true });
+  time(officeTime(day, 21 * 60 + 59));
+  await app.sweep();
+  assert.equal(messages.length, 0);
+  time(officeTime(day, 22 * 60));
+  await app.sweep();
+  assert.deepEqual(messages.map((row) => row.chat_id).sort(), ["101", "102"]);
+  const firstText = messages.find((row) => row.chat_id === "101").text;
+  const secondText = messages.find((row) => row.chat_id === "102").text;
+  assert.match(firstText, /جلسهٔ مشترک صبح[\s\S]*جلسهٔ عصر \(رزرو\)/);
+  assert.match(secondText, /جلسهٔ مشترک صبح[\s\S]*جلسهٔ اختصاصی نفر دوم/);
+  assert.doesNotMatch(firstText, /اختصاصی نفر دوم|لغوشده|حذف‌شده|امروز/);
+  assert.doesNotMatch(secondText, /جلسهٔ عصر|لغوشده|حذف‌شده|امروز/);
+  time(officeTime(day, 23 * 60));
+  await app.sweep();
+  assert.equal(messages.length, 2);
+
+  assert.equal((await web(app, manager, "bale-settings", { ...settings, nightlyAgenda: false })).status, 200);
+  assert.equal((await web(app, manager, "bale-settings", settings)).status, 200);
+  assert.equal((await web(app, manager, "bale-settings", { action: "get" })).data.settings.nightlyAgenda, false);
+  await applyBaleOperations(app, manager, op("meeting", meeting("جلسهٔ پس‌فردا", day + 2, 540, [first])));
+  time(officeTime(day + 1, 22 * 60));
+  await app.sweep();
+  assert.equal(messages.length, 2);
+});
+test("Bale retries only unconfirmed deliveries and concurrent workers claim a message once", async (t) => {
+  const { app } = await setup(t);
+  const tenant = await company(app);
+  const manager = await login(app);
+  assert.equal((await web(app, manager, "bale-settings", baleSettings)).status, 200);
+  const lease = app.registry.lease(tenant);
+  try {
+    const workspace = lease.db.prepare("SELECT id FROM workspaces").get().id;
+    const now = Date.now();
+    lease.db.prepare("INSERT INTO bale_outbox(id,workspace,chat_id,message,next_attempt,created) VALUES(?,?,?,?,?,?)")
+      .run("test-message", workspace, "101", "پیام آزمایشی", now, now);
+    let response = () => new Response("<html>Bale unavailable</html>");
+    const messages = mockBaleMessages(t, () => response());
+    const sendConcurrently = (at) => Promise.all([flushBale({ DB: lease.d1 }, at), flushBale({ DB: lease.d1 }, at)]);
+    const delivery = () => lease.db.prepare("SELECT delivered,attempts,next_attempt FROM bale_outbox WHERE id='test-message'").get();
+    await sendConcurrently(now);
+    assert.equal(messages.length, 1);
+    assert.equal(delivery().delivered, 0);
+    assert.equal(delivery().attempts, 1);
+    response = () => Response.json({ ok: true });
+    await sendConcurrently(delivery().next_attempt);
+    assert.equal(messages.length, 2);
+    assert.equal(delivery().delivered, 1);
+  } finally { lease.release(); }
 });
 test("PWA assets, manifest and cookie login expose no native bearer, with strict Origin/CSRF", async (t) => {
   const { app } = await setup(t);

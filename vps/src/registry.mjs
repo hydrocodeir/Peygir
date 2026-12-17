@@ -20,7 +20,15 @@ function ensureBaleSchema(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS bale_settings(workspace TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,enabled INTEGER NOT NULL DEFAULT 0,token TEXT NOT NULL DEFAULT '',group_chat_id TEXT NOT NULL DEFAULT '',announce_meetings INTEGER NOT NULL DEFAULT 1,announce_resolutions INTEGER NOT NULL DEFAULT 1,dm_attendees INTEGER NOT NULL DEFAULT 1,dm_assignees INTEGER NOT NULL DEFAULT 1,meeting_template TEXT NOT NULL DEFAULT '📅 جلسهٔ جدید: {title}\nتاریخ: {date}\nساعت: {time}\nمکان: {location}',resolution_template TEXT NOT NULL DEFAULT '📝 مصوبهٔ جدید: {title}\nمسئول: {owner}\nمهلت: {due}');
     CREATE TABLE IF NOT EXISTS bale_outbox(id TEXT PRIMARY KEY,workspace TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,message TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS bale_outbox_pending ON bale_outbox(delivered,next_attempt,created);`);
-  if(!new Set(db.prepare('PRAGMA table_info(bale_outbox)').all().map(row=>row.name)).has('last_error')) db.exec("ALTER TABLE bale_outbox ADD COLUMN last_error TEXT NOT NULL DEFAULT ''");
+  const settings = new Set(db.prepare('PRAGMA table_info(bale_settings)').all().map(row=>row.name));
+  if(!settings.has('nightly_agenda')) db.exec('ALTER TABLE bale_settings ADD COLUMN nightly_agenda INTEGER NOT NULL DEFAULT 1');
+  const outbox = new Set(db.prepare('PRAGMA table_info(bale_outbox)').all().map(row=>row.name));
+  if(!outbox.has('last_error')) db.exec("ALTER TABLE bale_outbox ADD COLUMN last_error TEXT NOT NULL DEFAULT ''");
+  if(!outbox.has('recipient_id')) db.exec('ALTER TABLE bale_outbox ADD COLUMN recipient_id TEXT');
+  if(!outbox.has('route')) db.exec("ALTER TABLE bale_outbox ADD COLUMN route TEXT NOT NULL DEFAULT ''");
+  if(!outbox.has('expires_at')) db.exec('ALTER TABLE bale_outbox ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0');
+  db.exec('CREATE TABLE IF NOT EXISTS bale_agenda_runs(workspace TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,recipient TEXT NOT NULL,day INTEGER NOT NULL,batch TEXT NOT NULL,PRIMARY KEY(workspace,recipient,day))');
+  db.exec("CREATE INDEX IF NOT EXISTS records_meeting_series ON records(workspace,json_extract(payload,'$.series')) WHERE kind='meeting'");
 }
 export class Registry {
   constructor(dataDir) {

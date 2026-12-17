@@ -1,6 +1,7 @@
 import {ApiError,authenticate,body,json,record,getRecord,requireValue,text,integer,ID,sha,passwordHash,hex,login,validateOperation} from './worker.mjs';
 import {sendPush} from './push.mjs';
 import {midpoint,midpointKey,validateExtension,transitionExtension} from './deadline.mjs';
+import {baleMutationStatement,flushBale} from './bale.mjs';
 
 const admin = u => u.role === 'assistant' || u.role === 'manager';
 const ref = v => v === null || (typeof v === 'string' && ID.test(v));
@@ -191,8 +192,11 @@ async function mutate(env,user,op) {
     const names=op.kind==='meeting'?p.guests:op.kind==='task' && !p.assignee?[p.owner]:[];
     for(const name of names.filter(n=>text(n,200,true) && contactKey(n))) statements.push(env.DB.prepare(`INSERT OR IGNORE INTO contacts(workspace,key,name) SELECT ?,?,? WHERE ${committed}`).bind(user.workspace,contactKey(name),name.trim(),user.workspace,op.recordId,op.id));
   }
-  // Durable, transactional outbox: a crash after committing cannot lose the push event.
-  let taskRecord=op.kind==='task'?result.record:['followup','history'].includes(op.kind)?await getRecord(env,user.workspace,p.task):null;
+  // Commit notification outbox entries in the same transaction as the record.
+  const parentTaskId=op.deleted?previous?.payload.task ?? p.task:p.task;
+  const taskRecord=op.kind==='task'?result.record:['followup','history'].includes(op.kind)?await getRecord(env,user.workspace,parentTaskId):null;
+  const baleNotice=await baleMutationStatement(env,user.workspace,op.id,previous,result.record,taskRecord);
+  if(baleNotice) statements.push(baleNotice);
   const recipients=new Set();
   const chiefs=await env.DB.prepare("SELECT id FROM users WHERE workspace=? AND active=1 AND COALESCE(access_role,role)='manager'").bind(user.workspace).all();
   chiefs.results.forEach(x=>recipients.add(x.id));
@@ -218,7 +222,6 @@ async function sync(request,env,user,ctx) {
   for(const i of b.inventory) {requireValue(ID.test(i.id) && ['task','meeting','history','followup'].includes(i.kind) && integer(i.revision) && text(i.view,64));inventory.set(i.id,i);}
   await env.DB.prepare('INSERT INTO organization_settings(workspace,enabled) VALUES(?,1) ON CONFLICT(workspace) DO UPDATE SET enabled=1').bind(user.workspace).run();
   const results=[];for(const op of b.operations) results.push(await mutate(env,user,op));
-  await enqueueBale(env,user,b.operations,results);
   const rows=await env.DB.prepare(`SELECT * FROM records r WHERE workspace=? ${admin(user)?'':`AND (
     (r.kind='task' AND json_extract(r.payload,'$.assignee')=?) OR
     (r.kind='meeting' AND EXISTS(SELECT 1 FROM json_each(json_extract(r.payload,'$.attendees')) a WHERE a.value=?)) OR
@@ -234,55 +237,8 @@ async function sync(request,env,user,ctx) {
   }
   // Return only generic revocations for IDs the caller already knows. Never historical private payloads.
   for(const [id,i] of inventory) if(!allowed.has(id)) changes.unshift(revoked({recordId:id,kind:i.kind,baseRevision:i.revision}));
-  ctx?.waitUntil(Promise.allSettled([flushPush(env),flushBale(env)]));
+  ctx?.waitUntil(Promise.allSettled([flushPush(env),flushBale(env,Date.now(),{includeAgenda:false})]));
   return json({protocol:2,results,changes:changes.slice(0,200),cursor:0,hasMore:changes.length>200,users:await people(env,user),contacts:env.CONTACTS_ENABLED && admin(user)?(await env.DB.prepare('SELECT name FROM contacts WHERE workspace=? ORDER BY name LIMIT 10000').bind(user.workspace).all()).results.map(r=>r.name):[],userId:user.id,role:user.role,name:user.name,workspaceName:user.workspace_name,pushConfigured:!!env.FCM_SERVICE_ACCOUNT && !!env.FCM_PUBLIC_JSON,accountRouting:1});
-}
-function baleText(template,values) {
-  return template.replace(/\{(title|date|time|location|owner|due)\}/g,(_,key)=>String(values[key]??'—'));
-}
-function baleDate(day) {
-  if(!Number.isInteger(day)) return '—';
-  return new Date(day*86400000).toLocaleDateString('fa-IR',{timeZone:'UTC',year:'numeric',month:'2-digit',day:'2-digit'});
-}
-async function enqueueBale(env,user,ops,results) {
-  for(let i=0;i<ops.length;i++) {
-    const op=ops[i],result=results[i];
-    if(!result?.ok || op.deleted || op.baseRevision!==0 || !['meeting','task'].includes(op.kind)) continue;
-    const s=await env.DB.prepare('SELECT * FROM bale_settings WHERE workspace=? AND enabled=1 AND token<>\'\'').bind(user.workspace).first();
-    if(!s) return;
-    const p=result.record.payload, destinations=new Map();
-    if(op.kind==='meeting') {
-      if(p.reserved || p.cancelled) continue;
-      if(s.announce_meetings && s.group_chat_id) destinations.set(s.group_chat_id,baleText(s.meeting_template,{title:p.title,date:baleDate(p.date),time:Number.isInteger(p.start)?`${String(Math.floor(p.start/60)).padStart(2,'0')}:${String(p.start%60).padStart(2,'0')}${Number.isInteger(p.end)?` تا ${String(Math.floor(p.end/60)).padStart(2,'0')}:${String(p.end%60).padStart(2,'0')}`:''}`:'تعیین نشده',location:p.location||'تعیین نشده'}));
-      if(s.dm_attendees && p.attendees?.length) {
-        const users=await env.DB.prepare(`SELECT id,bale_chat_id FROM users WHERE workspace=? AND active=1 AND bale_chat_id IS NOT NULL AND id IN (${p.attendees.map(()=>'?').join(',')})`).bind(user.workspace,...p.attendees).all();
-        for(const target of users.results) destinations.set(target.bale_chat_id,baleText(s.meeting_template,{title:p.title,date:baleDate(p.date),time:Number.isInteger(p.start)?`${String(Math.floor(p.start/60)).padStart(2,'0')}:${String(p.start%60).padStart(2,'0')}`:'تعیین نشده',location:p.location||'تعیین نشده'}));
-      }
-    } else {
-      if(s.announce_resolutions && s.group_chat_id) destinations.set(s.group_chat_id,baleText(s.resolution_template,{title:p.title,owner:p.owner,due:baleDate(p.due)}));
-      if(s.dm_assignees && p.assignee) {
-        const target=await env.DB.prepare('SELECT bale_chat_id FROM users WHERE workspace=? AND id=? AND active=1').bind(user.workspace,p.assignee).first();
-        if(target?.bale_chat_id) destinations.set(target.bale_chat_id,baleText(s.resolution_template,{title:p.title,owner:p.owner,due:baleDate(p.due)}));
-      }
-    }
-    for(const [chatId,message] of destinations) await env.DB.prepare('INSERT OR IGNORE INTO bale_outbox(id,workspace,chat_id,message,next_attempt,created) VALUES(?,?,?,?,?,?)').bind(`${op.id}:${chatId}`,user.workspace,String(chatId),message,Date.now(),Date.now()).run();
-  }
-}
-export async function flushBale(env) {
-  const rows=await env.DB.prepare('SELECT q.*,s.token FROM bale_outbox q JOIN bale_settings s ON s.workspace=q.workspace WHERE q.delivered=0 AND q.next_attempt<=? AND s.enabled=1 AND s.token<>\'\' ORDER BY q.created LIMIT 30').bind(Date.now()).all();
-  for(const item of rows.results) {
-    try {
-      const response=await fetch(`https://tapi.bale.ai/bot${item.token}/sendMessage`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:item.chat_id,text:item.message}),signal:AbortSignal.timeout(12000)});
-      const result=await response.json().catch(()=>({}));
-      if(response.ok && result.ok!==false) await env.DB.prepare('UPDATE bale_outbox SET delivered=1 WHERE id=?').bind(item.id).run();
-      else if(response.status===429 || response.status>=500) throw new Error(result.description||'خطای موقت سرویس بله');
-      else await env.DB.prepare('UPDATE bale_outbox SET delivered=2,last_error=? WHERE id=?').bind(result.description||`پاسخ ناموفق بله (${response.status})`,item.id).run();
-    } catch {
-      if(item.attempts<8) await env.DB.prepare('UPDATE bale_outbox SET attempts=attempts+1,next_attempt=?,last_error=? WHERE id=?').bind(Date.now()+Math.min(3600000,30000*2**item.attempts),'خطای موقت شبکه یا سرویس بله',item.id).run();
-      else await env.DB.prepare('UPDATE bale_outbox SET delivered=2,last_error=? WHERE id=?').bind('پس از چند تلاش ارسال نشد',item.id).run();
-    }
-  }
-  await env.DB.prepare('DELETE FROM bale_outbox WHERE created<? AND delivered<>0').bind(Date.now()-30*86400000).run();
 }
 /** Account mutations use one transactional authorization decision, including the last-manager check. */
 async function manageAccounts(request,env,user) {
@@ -343,8 +299,11 @@ async function baleSettings(request,env,user) {
   const requestBody=request.method==='POST'?await body(request):{};
   if(request.method==='GET' || requestBody.action==='get') {
     const s=await env.DB.prepare('SELECT * FROM bale_settings WHERE workspace=?').bind(user.workspace).first();
-    const delivery=await env.DB.prepare('SELECT SUM(CASE WHEN delivered=0 THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN delivered=2 THEN 1 ELSE 0 END) AS failed,MAX(CASE WHEN delivered=2 THEN last_error ELSE NULL END) AS last_error FROM bale_outbox WHERE workspace=?').bind(user.workspace).first();
-    return json({settings:s?{enabled:!!s.enabled,configured:!!s.token,groupChatId:s.group_chat_id,announceMeetings:!!s.announce_meetings,announceResolutions:!!s.announce_resolutions,dmAttendees:!!s.dm_attendees,dmAssignees:!!s.dm_assignees,meetingTemplate:s.meeting_template,resolutionTemplate:s.resolution_template}:{enabled:false,configured:false,groupChatId:'',announceMeetings:true,announceResolutions:true,dmAttendees:true,dmAssignees:true,meetingTemplate:'📅 جلسهٔ جدید: {title}\nتاریخ: {date}\nساعت: {time}\nمکان: {location}',resolutionTemplate:'📝 مصوبهٔ جدید: {title}\nمسئول: {owner}\nمهلت: {due}'},delivery:{pending:delivery?.pending||0,failed:delivery?.failed||0,lastError:delivery?.last_error||''}});
+    const delivery=await env.DB.prepare(`SELECT
+      SUM(delivered=0) AS pending,SUM(delivered=1) AS sent,SUM(delivered=2) AS failed,
+      (SELECT last_error FROM bale_outbox WHERE workspace=? AND delivered=2 ORDER BY created DESC,id DESC LIMIT 1) AS last_error
+      FROM bale_outbox WHERE workspace=?`).bind(user.workspace,user.workspace).first();
+    return json({settings:s?{enabled:!!s.enabled,configured:!!s.token,groupChatId:s.group_chat_id,announceMeetings:!!s.announce_meetings,announceResolutions:!!s.announce_resolutions,dmAttendees:!!s.dm_attendees,dmAssignees:!!s.dm_assignees,nightlyAgenda:!!s.nightly_agenda,meetingTemplate:s.meeting_template,resolutionTemplate:s.resolution_template}:{enabled:false,configured:false,groupChatId:'',announceMeetings:true,announceResolutions:true,dmAttendees:true,dmAssignees:true,nightlyAgenda:true,meetingTemplate:'📅 جلسهٔ جدید: {title}\nتاریخ: {date}\nساعت: {time}\nمکان: {location}',resolutionTemplate:'📝 مصوبهٔ جدید: {title}\nمسئول: {owner}\nمهلت: {due}'},delivery:{pending:delivery?.pending||0,sent:delivery?.sent||0,failed:delivery?.failed||0,lastError:delivery?.last_error||''}});
   }
   if(requestBody.action==='test') {
     const saved=await env.DB.prepare('SELECT token FROM bale_settings WHERE workspace=?').bind(user.workspace).first();
@@ -364,13 +323,20 @@ async function baleSettings(request,env,user) {
     return json({ok:true,botName:result.result?.first_name||result.result?.username||'ربات'});
   }
   requireValue(request.method==='POST');const b=requestBody;
-  const previous=await env.DB.prepare('SELECT token FROM bale_settings WHERE workspace=?').bind(user.workspace).first();
+  const previous=await env.DB.prepare('SELECT token,nightly_agenda FROM bale_settings WHERE workspace=?').bind(user.workspace).first();
   const token=b.token===undefined?'':String(b.token).trim();
   requireValue(token.length<=256 && (!token || /^[0-9]+:[A-Za-z0-9_-]+$/.test(token)),'توکن بله معتبر نیست.');
+  requireValue(b.nightlyAgenda===undefined || typeof b.nightlyAgenda==='boolean','تنظیم برنامهٔ شبانه معتبر نیست.');
+  const nightly=b.nightlyAgenda ?? (previous?.nightly_agenda!==0);
   const settings={enabled:b.enabled===true,token:token||previous?.token||'',group_chat_id:String(b.groupChatId||'').trim(),announce_meetings:b.announceMeetings!==false,announce_resolutions:b.announceResolutions!==false,dm_attendees:b.dmAttendees!==false,dm_assignees:b.dmAssignees!==false,meeting_template:String(b.meetingTemplate||'').slice(0,2000),resolution_template:String(b.resolutionTemplate||'').slice(0,2000)};
   requireValue(settings.group_chat_id.length<=100 && settings.meeting_template && settings.resolution_template,'شناسهٔ گروه و قالب پیام را بررسی کنید.');
-  await env.DB.prepare('INSERT INTO bale_settings(workspace,enabled,token,group_chat_id,announce_meetings,announce_resolutions,dm_attendees,dm_assignees,meeting_template,resolution_template) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace) DO UPDATE SET enabled=excluded.enabled,token=excluded.token,group_chat_id=excluded.group_chat_id,announce_meetings=excluded.announce_meetings,announce_resolutions=excluded.announce_resolutions,dm_attendees=excluded.dm_attendees,dm_assignees=excluded.dm_assignees,meeting_template=excluded.meeting_template,resolution_template=excluded.resolution_template').bind(user.workspace,settings.enabled?1:0,settings.token,settings.group_chat_id,settings.announce_meetings?1:0,settings.announce_resolutions?1:0,settings.dm_attendees?1:0,settings.dm_assignees?1:0,settings.meeting_template,settings.resolution_template).run();
-  if(!settings.enabled) await env.DB.prepare('UPDATE bale_outbox SET delivered=1 WHERE workspace=? AND delivered=0').bind(user.workspace).run();
+  await env.DB.prepare(`INSERT INTO bale_settings(workspace,enabled,token,group_chat_id,announce_meetings,announce_resolutions,dm_attendees,dm_assignees,meeting_template,resolution_template,nightly_agenda)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace) DO UPDATE SET enabled=excluded.enabled,token=excluded.token,
+    group_chat_id=excluded.group_chat_id,announce_meetings=excluded.announce_meetings,announce_resolutions=excluded.announce_resolutions,
+    dm_attendees=excluded.dm_attendees,dm_assignees=excluded.dm_assignees,meeting_template=excluded.meeting_template,
+    resolution_template=excluded.resolution_template,nightly_agenda=excluded.nightly_agenda`)
+    .bind(user.workspace,settings.enabled?1:0,settings.token,settings.group_chat_id,settings.announce_meetings?1:0,settings.announce_resolutions?1:0,settings.dm_attendees?1:0,settings.dm_assignees?1:0,settings.meeting_template,settings.resolution_template,nightly?1:0).run();
+  if(!settings.enabled) await env.DB.prepare('UPDATE bale_outbox SET delivered=3 WHERE workspace=? AND delivered=0').bind(user.workspace).run();
   return json({ok:true,configured:!!settings.token});
 }
 async function accounts(request,env,user) {

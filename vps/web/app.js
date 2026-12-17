@@ -3503,6 +3503,7 @@ async function baleSettings() {
     const resolutions = checkbox("bale-resolutions", settings.announceResolutions);
     const attendees = checkbox("bale-attendees", settings.dmAttendees);
     const assignees = checkbox("bale-assignees", settings.dmAssignees);
+    const nightly = checkbox("bale-nightly-agenda", settings.nightlyAgenda !== false);
     const meetingTemplate = el("textarea", { name: "bale-meeting-template", value: settings.meetingTemplate, rows: 5 });
     const resolutionTemplate = el("textarea", { name: "bale-resolution-template", value: settings.resolutionTemplate, rows: 5 });
     const result = el("p", { role: "status", hidden: true });
@@ -3535,6 +3536,7 @@ async function baleSettings() {
         announceResolutions: resolutions.checked,
         dmAttendees: attendees.checked,
         dmAssignees: assignees.checked,
+        nightlyAgenda: nightly.checked,
         meetingTemplate: meetingTemplate.value,
         resolutionTemplate: resolutionTemplate.value,
       });
@@ -3543,17 +3545,18 @@ async function baleSettings() {
       return "تنظیمات بله ذخیره شد";
     }), "tonal");
     m.body.append(
-      el("p", { class: "help" }, "برای پیام خصوصی، افراد باید ابتدا به ربات پیام بدهند و شناسهٔ گفت‌وگوی عددی‌شان ثبت شود. متغیرهای قالب جلسه: {title}، {date}، {time}، {location}. مصوبه: {title}، {owner}، {due}."),
-      el("p", { class: "help" }, `صف ارسال: ${C.fa(delivery.pending)} در انتظار، ${C.fa(delivery.failed)} ناموفق${delivery.lastError ? " - " + delivery.lastError : ""}`),
+      el("p", { class: "help" }, "برای دریافت پیام خصوصی، هر فرد باید ابتدا با بازو گفتگو را شروع کند و شناسهٔ عددی گفت‌وگویش در مدیریت کاربران ثبت شود."),
+      el("p", { class: "help" }, `صف ارسال: ${C.fa(delivery.pending)} در انتظار، ${C.fa(delivery.sent ?? 0)} ارسال‌شده، ${C.fa(delivery.failed)} ناموفق${delivery.lastError ? " - " + delivery.lastError : ""}`),
       el("label", { class: "switch-label" }, "فعال‌سازی بازوی بله", enabled),
       field("توکن ربات", token),
       field("شناسهٔ گروه/کانال", group),
       el("label", { class: "switch-label" }, "اعلان ثبت جلسه در گروه", meetings),
-      el("label", { class: "switch-label" }, "اعلان مصوبه در گروه", resolutions),
-      el("label", { class: "switch-label" }, "پیام خصوصی به شرکت‌کنندگان جلسه", attendees),
-      el("label", { class: "switch-label" }, "پیام خصوصی به مسئول مصوبه", assignees),
-      field("قالب پیام جلسه", meetingTemplate),
-      field("قالب پیام مصوبه", resolutionTemplate),
+      el("label", { class: "switch-label" }, "اعلان ثبت مصوبه در گروه", resolutions),
+      el("label", { class: "switch-label" }, "اعلان ثبت، تغییر، لغو و حذف جلسه به شرکت‌کنندگان", attendees),
+      el("label", { class: "switch-label" }, "اعلان ثبت، تغییر، پیگیری و حذف مصوبه به مسئول", assignees),
+      el("label", { class: "switch-label" }, "ارسال خصوصی برنامهٔ جلسات فردا، هر شب ساعت ۲۲ تهران", nightly),
+      field("قالب اعلان ثبت جلسه در گروه", meetingTemplate, "{title}، {date}، {time}، {location}"),
+      field("قالب اعلان ثبت مصوبه در گروه", resolutionTemplate, "{title}، {owner}، {due}"),
       test,
       result,
       save,

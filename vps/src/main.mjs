@@ -19,6 +19,6 @@ const server=createServer(async(req,res)=>{
 });
 server.requestTimeout=30000;server.headersTimeout=15000;server.maxHeadersCount=64;
 server.listen(Number(process.env.PORT || 3000),process.env.HOST || '0.0.0.0',()=>console.log('Peygir VPS API ready'));
-const timer=setInterval(()=>{void app.sweep().catch(()=>console.error('Push retry failed'));},60000);timer.unref();
+const timer=setInterval(()=>{void app.sweep().catch(()=>console.error('Scheduled notification work failed'));},60000);timer.unref();
 let closing=false;async function shutdown(){if(closing)return;closing=true;clearInterval(timer);await new Promise(r=>server.close(r));await app.close();}
 process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());

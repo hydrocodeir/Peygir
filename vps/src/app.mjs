@@ -2,7 +2,8 @@ import {readFileSync} from 'node:fs';
 import {Registry,equal} from './registry.mjs';
 import {instanceLock} from './database.mjs';
 import worker,{ApiError,body,json} from '../../cloudflare/src/worker.mjs';
-import {flushPush,flushBale} from '../../cloudflare/src/organization.mjs';
+import {flushPush} from '../../cloudflare/src/organization.mjs';
+import {enqueueBaleAgendas,flushBale} from '../../cloudflare/src/bale.mjs';
 import {createWebApplication} from './web.mjs';
 import {androidUpdate} from './updates.mjs';
 
@@ -50,7 +51,7 @@ export async function createApp({dataDir,publicOrigin,bootstrap,fcmService=null,
     const url=new URL(request.url),path=url.pathname;
     if(stopping) throw new ApiError(503,'سرویس در حال راه‌اندازی مجدد است.');
     if(path.startsWith('/updates/android/')) return androidUpdate(request,dataDir);
-    if(path==='/health' && request.method==='GET') return json({service:'peygir-vps',version:'4.11.11',organizationProtocol:2,multiTenant:true,companyCodeRequired:true,accountManagement:2});
+    if(path==='/health' && request.method==='GET') return json({service:'peygir-vps',version:'4.11.12',organizationProtocol:2,multiTenant:true,companyCodeRequired:true,accountManagement:2});
     if(path==='/app' || path.startsWith('/app/'))return web.route(request,ip);
     if((path==='/' || path==='/admin') && request.method==='GET') return new Response(null,{status:302,headers:{Location:'/admin/'}});
     if(assets.has(path) && request.method==='GET') {const [name,type]=assets.get(path);return new Response(readFileSync(new URL('../public/'+name,import.meta.url)),{headers:{'Content-Type':type}});}
@@ -86,7 +87,21 @@ export async function createApp({dataDir,publicOrigin,bootstrap,fcmService=null,
     },
     async sweep() {
       if(stopping || sweepRunning)return;sweepRunning=true;
-      try {for(const c of registry.list().filter(c=>c.active)){const lease=registry.lease(c);try{if(fcm)await flushPush(environment(lease,c));await flushBale(environment(lease,c));await web.flushCompany(lease,c,{scheduled:true});}finally{lease.release();}}}finally{sweepRunning=false;}
+      try {
+        const failures=[];
+        for(const c of registry.list().filter(c=>c.active)) {
+          const lease=registry.lease(c),env=environment(lease,c),now=clock?.() ?? Date.now();
+          try {
+            const results=await Promise.allSettled([
+              fcm && flushPush(env),
+              enqueueBaleAgendas(env,now).finally(()=>flushBale(env,now)),
+              web.flushCompany(lease,c,{scheduled:true}),
+            ]);
+            failures.push(...results.filter(result=>result.status==='rejected').map(result=>result.reason));
+          } finally {lease.release();}
+        }
+        if(failures.length)throw new AggregateError(failures,'Scheduled notification work failed');
+      } finally {sweepRunning=false;}
     },
     async close() {stopping=true;await Promise.allSettled([...pending]);while(sweepRunning)await new Promise(r=>setTimeout(r,10));registry.close();unlock();}
   };

@@ -19,6 +19,7 @@ async function fixture(fn) {
     await db.exec(await readFile('migrations/0008_push_sync_priority.sql','utf8'));
     const baleMigration=await readFile('migrations/0009_bale.sql','utf8');
     await db.batch(baleMigration.split(';').map(sql=>sql.trim()).filter(Boolean).map(sql=>db.prepare(sql)));
+    await db.exec(await readFile('migrations/0010_bale_notifications.sql','utf8'));
     const ws=uuid(),other=uuid(),users={};
     for(const w of [ws,other]) await db.prepare('INSERT INTO workspaces VALUES(?,?)').bind(w,'Company').run();
     for(const [name,role,workspace] of [['assistant','assistant',ws],['manager','manager',ws],['a','deputy',ws],['b','deputy',ws],['foreign','deputy',other]]) {

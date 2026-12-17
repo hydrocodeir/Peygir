@@ -156,13 +156,15 @@ export async function queueChanges(id, changes) {
 }
 export async function prepare(id, limit = 20) {
   return editState(id, ([canonical, drafts, ops]) => {
+    const kinds = ["meeting", "task", "followup", "history"];
     const items = [...drafts.values()]
       .filter((d) => !d.conflict)
-      .sort(
-        (a, b) =>
-          ["meeting", "task", "followup", "history"].indexOf(a.kind) -
-          ["meeting", "task", "followup", "history"].indexOf(b.kind),
-      );
+      .sort((a, b) => {
+        const order = kinds.indexOf(a.kind) - kinds.indexOf(b.kind);
+        if (order || a.kind !== "meeting") return order;
+        // A series can span several sync requests. Submit its first occurrence first.
+        return (a.payload.seriesDate ?? a.payload.date) - (b.payload.seriesDate ?? b.payload.date);
+      });
     const prepared = [];
     for (const d of items) {
       if (prepared.length >= limit) break;

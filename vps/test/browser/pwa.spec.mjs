@@ -137,6 +137,8 @@ test("Bale connection status stays visible in the open settings dialog", async (
   await page.getByRole("button", { name: "تنظیم بازوی بله", exact: true }).click();
   const dialog = page.locator("dialog[open]").last();
   const check = dialog.getByRole("button", { name: "بررسی اتصال ربات", exact: true });
+  const nightly = dialog.getByRole("checkbox", { name: "ارسال خصوصی برنامهٔ جلسات فردا، هر شب ساعت ۲۲ تهران" });
+  await expect(nightly).toBeChecked();
   await check.click();
   await expect(dialog.getByRole("status")).toContainText("ابتدا توکن معتبر");
 
@@ -159,6 +161,12 @@ test("Bale connection status stays visible in the open settings dialog", async (
   }
   await expect(dialog.getByRole("status")).toContainText("بازوی آزمایشی");
   await expect(check).toBeEnabled();
+  await nightly.uncheck();
+  await dialog.getByRole("button", { name: "ذخیرهٔ تنظیمات بله", exact: true }).click();
+  await expect(dialog.getByRole("status")).toHaveText("تنظیمات بله ذخیره شد");
+  await nightly.check();
+  await dialog.getByRole("button", { name: "ذخیرهٔ تنظیمات بله", exact: true }).click();
+  await expect(dialog.getByRole("status")).toHaveText("تنظیمات بله ذخیره شد");
 });
 
 test("editing an existing user's Bale ID preserves their active or inactive status", async ({ page }) => {
@@ -749,6 +757,32 @@ test("deputy sees only personal records and submits completion with one follow-u
   await expect.poll(async () => (await data(page))[0].records
     .some((r) => r.kind === "task" && r.payload.status === "REVIEW" &&
       r.payload.reviewNote === "کار کامل شد و نتیجه تحویل داده شد")).toBe(true);
+});
+test("IndexedDB prepares a meeting series in date order across sync batches", async ({ page }) => {
+  await page.goto("/app/");
+  await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
+  const dates = await page.evaluate(async () => {
+    const S = await import("/app/store.mjs");
+    const profile = crypto.randomUUID();
+    const series = crypto.randomUUID();
+    const start = 20500;
+    await S.queueChanges(profile, Array.from({ length: 22 }, (_, offset) => ({
+      id: "00000000-0000-4000-8000-" + String(22 - offset).padStart(12, "0"),
+      kind: "meeting",
+      payload: { title: "Series", series, date: start + offset },
+    })));
+    const first = await S.prepare(profile);
+    await S.receive(profile, {
+      results: first.map(({ operation }) => ({
+        opId: operation.id,
+        ok: true,
+        record: { id: operation.recordId, kind: "meeting", payload: operation.payload, revision: 1, deleted: false },
+      })),
+      changes: [],
+    }, first);
+    return [first, await S.prepare(profile)].map((batch) => batch.map(({ operation }) => operation.payload.date - start));
+  });
+  expect(dates).toEqual([Array.from({ length: 20 }, (_, i) => i), [20, 21]]);
 });
 test("IndexedDB operations retain IDs on retry, preserve in-flight edits and revoke children", async ({
   page,
