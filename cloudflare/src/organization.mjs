@@ -347,10 +347,20 @@ async function baleSettings(request,env,user) {
     return json({settings:s?{enabled:!!s.enabled,configured:!!s.token,groupChatId:s.group_chat_id,announceMeetings:!!s.announce_meetings,announceResolutions:!!s.announce_resolutions,dmAttendees:!!s.dm_attendees,dmAssignees:!!s.dm_assignees,meetingTemplate:s.meeting_template,resolutionTemplate:s.resolution_template}:{enabled:false,configured:false,groupChatId:'',announceMeetings:true,announceResolutions:true,dmAttendees:true,dmAssignees:true,meetingTemplate:'📅 جلسهٔ جدید: {title}\nتاریخ: {date}\nساعت: {time}\nمکان: {location}',resolutionTemplate:'📝 مصوبهٔ جدید: {title}\nمسئول: {owner}\nمهلت: {due}'},delivery:{pending:delivery?.pending||0,failed:delivery?.failed||0,lastError:delivery?.last_error||''}});
   }
   if(requestBody.action==='test') {
-    const saved=await env.DB.prepare('SELECT token FROM bale_settings WHERE workspace=?').bind(user.workspace).first(),testToken=String(requestBody.token||saved?.token||'').trim();
-    requireValue(/^[0-9]+:[A-Za-z0-9_-]+$/.test(testToken),'ابتدا توکن معتبر را وارد یا ذخیره کنید.');
-    let response;try{response=await fetch(`https://tapi.bale.ai/bot${testToken}/getMe`,{signal:AbortSignal.timeout(10000)});}catch{throw new ApiError(502,'ارتباط با بله برقرار نشد؛ اتصال سرور را بررسی کنید.');}
-    const result=await response.json().catch(()=>({}));if(!response.ok||result.ok===false) throw new ApiError(400,'بله توکن را نپذیرفت؛ توکن را بررسی کنید.');
+    const saved=await env.DB.prepare('SELECT token FROM bale_settings WHERE workspace=?').bind(user.workspace).first();
+    const testToken=String(requestBody.token ?? '').trim() || saved?.token || '';
+    requireValue(testToken.length<=256 && /^[0-9]+:[A-Za-z0-9_-]+$/.test(testToken),'ابتدا توکن معتبر را وارد یا ذخیره کنید.');
+    let response;
+    try {
+      response=await fetch(`https://tapi.bale.ai/bot${testToken}/getMe`,{redirect:'error',signal:AbortSignal.timeout(10000)});
+    } catch {
+      throw new ApiError(502,'سرور پیگیر نتوانست به بله وصل شود.');
+    }
+    const result=await response.json().catch(()=>null);
+    if(response.status===401 || result?.error_code===401)
+      throw new ApiError(400,'بله توکن را نپذیرفت؛ توکن را بررسی کنید.');
+    if(!response.ok || result?.ok!==true || !result.result || !Number.isSafeInteger(result.result.id))
+      throw new ApiError(502,'سرویس بله پاسخ معتبر نداد. دوباره تلاش کنید.');
     return json({ok:true,botName:result.result?.first_name||result.result?.username||'ربات'});
   }
   requireValue(request.method==='POST');const b=requestBody;

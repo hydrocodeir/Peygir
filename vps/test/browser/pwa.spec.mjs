@@ -131,6 +131,36 @@ test("settings save progress switches and a custom percentage, and expose in-app
     .click();
 });
 
+test("Bale connection status stays visible in the open settings dialog", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "تنظیمات", exact: true }).click();
+  await page.getByRole("button", { name: "تنظیم بازوی بله", exact: true }).click();
+  const dialog = page.locator("dialog[open]").last();
+  const check = dialog.getByRole("button", { name: "بررسی اتصال ربات", exact: true });
+  await check.click();
+  await expect(dialog.getByRole("status")).toContainText("ابتدا توکن معتبر");
+
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (url, options) => {
+      if (!String(url).endsWith("/bale-settings") || JSON.parse(options.body).action !== "test")
+        return fetch(url, options);
+      return new Promise((resolve) => {
+        window.completeBaleCheck = () => resolve(Response.json({ ok: true, botName: "بازوی آزمایشی" }));
+      });
+    };
+  });
+  await check.click();
+  try {
+    await expect(check).toBeDisabled();
+    await expect(dialog.getByRole("status")).toHaveText("در حال بررسی اتصال ربات…");
+  } finally {
+    await page.evaluate(() => window.completeBaleCheck?.());
+  }
+  await expect(dialog.getByRole("status")).toContainText("بازوی آزمایشی");
+  await expect(check).toBeEnabled();
+});
+
 test("direct meeting search shows dates, people and actions without opening a search dialog", async ({
   page,
 }) => {

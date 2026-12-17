@@ -158,6 +158,38 @@ async function settle(app) {
   await new Promise((r) => setTimeout(r, 15));
   await app.sweep();
 }
+test("Bale connection distinguishes transport and provider errors from a rejected token", async (t) => {
+  const { app } = await setup(t);
+  await company(app);
+  const account = await login(app);
+  const settings = { token: "123:synthetic-token", meetingTemplate: "{title}", resolutionTemplate: "{title}" };
+  assert.equal((await web(app, account, "bale-settings", settings)).status, 200);
+
+  let upstream;
+  const baleFetch = t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "https://tapi.bale.ai/bot123:synthetic-token/getMe");
+    return upstream();
+  });
+  const check = () => web(app, account, "bale-settings", { action: "test", token: "   " });
+  upstream = () => Response.json({ ok: true, result: { id: 123, first_name: "بازوی آزمایشی" } });
+  assert.deepEqual((await check()).data, { ok: true, botName: "بازوی آزمایشی" });
+
+  upstream = () => Response.json({ ok: false, error_code: 401 }, { status: 401 });
+  const rejected = await check();
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.data.error, /توکن را نپذیرفت/);
+
+  upstream = () => new Response("<html>Bale unavailable</html>");
+  const malformed = await check();
+  assert.equal(malformed.status, 502);
+  assert.match(malformed.data.error, /پاسخ معتبر نداد/);
+
+  upstream = () => { throw new Error("Synthetic network timeout"); };
+  const unreachable = await check();
+  assert.equal(unreachable.status, 502);
+  assert.match(unreachable.data.error, /نتوانست به بله وصل شود/);
+  assert.equal(baleFetch.mock.callCount(), 4);
+});
 test("PWA assets, manifest and cookie login expose no native bearer, with strict Origin/CSRF", async (t) => {
   const { app } = await setup(t);
   await company(app);
