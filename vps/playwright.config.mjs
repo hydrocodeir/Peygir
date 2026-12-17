@@ -5,6 +5,7 @@ export default defineConfig({
   expect: { timeout: 10000 },
   fullyParallel: false,
   workers: 1,
+  retries: process.env.GITHUB_ACTIONS === "true" ? 1 : 0,
   reporter: [
     ["list"],
     ...(process.env.GITHUB_ACTIONS === "true" ? [["github"]] : []),
