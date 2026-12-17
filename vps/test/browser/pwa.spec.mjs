@@ -846,8 +846,9 @@ test("meeting creation validates times, selects accounts, persists and copies pe
   await expect(form.locator("[name=start]")).toHaveValue("06:00");
 });
 test("meeting series edit and delete scopes, cancellation, and month swipe work together", async ({ page }, info) => {
-  const title = "آزمون مجموعهٔ جلسات " + info.project.name;
-  const revised = "نوبت‌های ویرایش‌شده " + info.project.name;
+  const suffix = info.project.name + " " + crypto.randomUUID();
+  const title = "آزمون مجموعهٔ جلسات " + suffix;
+  const revised = "نوبت‌های ویرایش‌شده " + suffix;
   await login(page);
   await openMeetings(page);
   await page.getByRole("button", { name: "جلسهٔ جدید", exact: true }).click();
@@ -877,12 +878,16 @@ test("meeting series edit and delete scopes, cancellation, and month swipe work 
   await results.locator(".meeting-body").first().click();
   await dialogs.last().getByRole("button", { name: "علامت‌گذاری به‌عنوان لغوشده" }).click();
   await dialogs.last().getByRole("button", { name: "تأیید", exact: true }).click();
+  await expect(dialogs).toHaveCount(0);
+  await expect.poll(async () => (await data(page))[0].drafts.length).toBe(0);
   await expect(results.locator(".meeting-card.cancelled")).toHaveCount(1);
 
   await results.locator(".meeting-body").nth(1).click();
   await dialogs.last().getByRole("button", { name: "حذف جلسه", exact: true }).click();
   await dialogs.last().getByRole("radio", { name: "این جلسه و جلسه‌های بعدی", exact: true }).check();
   await dialogs.last().getByRole("button", { name: "حذف", exact: true }).click();
+  await expect(dialogs).toHaveCount(0);
+  await expect.poll(async () => (await data(page))[0].drafts.length).toBe(0);
   await expect(results.locator(".meeting-card")).toHaveCount(1);
 
   await results.locator(".meeting-body").click();
