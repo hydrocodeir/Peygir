@@ -149,7 +149,13 @@ class MainActivity : ComponentActivity() {
     var editorFeedback by remember {mutableStateOf("")}
     val snackbar=remember {SnackbarHostState()}
     val scope=rememberCoroutineScope()
-    fun navigate(index: Int) {settingsOpen=false;scope.launch {pager.scrollToPage(pageOrder.indexOf(index))}}
+    fun navigate(index: Int) {
+        settingsOpen=false
+        val target=pageOrder.indexOf(index)
+        scope.launch {
+            if(pager.currentPage!=target || pager.isScrollInProgress) pager.scrollToPage(target)
+        }
+    }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     fun message(text: String) {scope.launch {snackbar.showSnackbar(text)}}
     var saveSyncBaseline by rememberSaveable {mutableStateOf<Long?>(null)}
