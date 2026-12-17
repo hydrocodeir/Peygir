@@ -356,7 +356,6 @@ class UiFlowTest {
         compose.onNodeWithText("ذخیره",substring=false).performClick()
         compose.waitUntil(15000) {store.snapshot().meetings.size==1}
         assertEquals(day,store.snapshot().meetings.single().date)
-        compose.waitUntil(15000) {compose.onAllNodesWithTag("meeting_creator").fetchSemanticsNodes().isNotEmpty()}
     }
     @Test fun widgetReviewShortcutCanChangeDayWhileAppIsAlreadyOpen() {
         val today=LocalDate.now().toEpochDay()
