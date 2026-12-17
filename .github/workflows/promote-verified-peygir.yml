@@ -1,0 +1,58 @@
+name: Publish verified Peygir 4.11.11
+
+on:
+  push:
+    tags: [deploy-verified-4.11.11]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: peygir-android-update
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SERVER_COMMIT: 5fe26ba6d789d39868437ad606e9f9c7f08ecd59
+      ANDROID_COMMIT: a3b818d60091dfa7949754db329fe0c04f3580ab
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the two successful checks and load their release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git merge-base --is-ancestor "$SERVER_COMMIT" origin/main
+          git merge-base --is-ancestor "$ANDROID_COMMIT" origin/main
+          test "$(gh api "repos/$GH_REPO/actions/jobs/154101211708" --jq '[.run_id,.head_sha,.conclusion,.name] | join("|")')" = "49993084836|$SERVER_COMMIT|success|Test and package web/API"
+          test "$(gh api "repos/$GH_REPO/actions/jobs/154108697921" --jq '[.run_id,.head_sha,.conclusion,.name] | join("|")')" = "49995390914|$ANDROID_COMMIT|success|Test, build and sign APK"
+          gh run download 49993084836 --name server-release --dir "$RUNNER_TEMP/server-release"
+          gh run download 49995390914 --name android-update --dir "$RUNNER_TEMP/android-update"
+          python3 scripts/ci/android_release.py package --directory "$RUNNER_TEMP/android-update" --version 4.11.11
+      - name: Back up and upgrade web and API on VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/root/peygir/Peygir-VPS' }}
+          UPDATE_ORIGIN: ${{ vars.UPDATE_ORIGIN || 'https://peygir.hydrocode.ir' }}
+        run: bash scripts/ci/deploy_server.sh publish "$RUNNER_TEMP/server-release/server.tar.gz" 4.11.9 "$SERVER_COMMIT"
+      - name: Publish the signed APK and verify the public download
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/root/peygir/Peygir-VPS' }}
+          UPDATE_ORIGIN: ${{ vars.UPDATE_ORIGIN || 'https://peygir.hydrocode.ir' }}
+        run: bash scripts/ci/deploy_android_update.sh publish "$RUNNER_TEMP/android-update"
