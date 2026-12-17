@@ -3564,6 +3564,7 @@ async function baleSettings() {
   }
 }
 function userForm(user, reload) {
+  const wasActive = user ? Boolean(user.active) : true;
   const name = input("name", user?.name || "", { maxlength: 200 }),
     baleChatId=input("baleChatId",user?.baleChatId||"",{dir:"ltr",inputmode:"numeric",placeholder:"اختیاری"}),
     username = input("username", user?.username || "", {
@@ -3582,7 +3583,7 @@ function userForm(user, reload) {
     ),
     active = input("active", "", {
       type: "checkbox",
-      checked: user?.active !== false,
+      checked: wasActive,
     });
   const m = modal(user ? "ویرایش کاربر" : "کاربر جدید", {
     save: async () => {
@@ -3595,7 +3596,7 @@ function userForm(user, reload) {
                   name: user.name,
                   username: user.username,
                   role: user.role,
-                  active: user.active,
+                  active: wasActive,
                 },
                 active: active.checked,
               }

@@ -1,4 +1,4 @@
-const CACHE = "peygir-shell-bale-connection";
+const CACHE = "peygir-shell-bale-user-settings";
 const SHELL = [
   "/app/",
   "/app/index.html",

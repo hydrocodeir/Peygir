@@ -161,6 +161,49 @@ test("Bale connection status stays visible in the open settings dialog", async (
   await expect(check).toBeEnabled();
 });
 
+test("editing an existing user's Bale ID preserves their active or inactive status", async ({ page }) => {
+  await login(page);
+  const accounts = await page.evaluate(async (password) => {
+    const S = await import("/app/store.mjs");
+    const [profile] = await S.allProfiles();
+    const users = [];
+    for (const active of [true, false]) {
+      const id = crypto.randomUUID();
+      const username = "bale" + id.slice(0, 8);
+      const user = { id, username, name: username, role: "deputy" };
+      await S.api(profile, "users", { action: "create", ...user, password });
+      if (!active) await S.api(profile, "users", { action: "update", ...user, active });
+      users.push({ username, active, chatId: active ? "5040001231" : "5040001232" });
+    }
+    return users;
+  }, password);
+
+  await page.getByRole("button", { name: "تنظیمات", exact: true }).click();
+  await page.locator("dialog[open]").last().getByRole("button", { name: "مدیریت کاربران", exact: true }).click();
+  const dialogs = page.locator("dialog[open]");
+  for (const account of accounts) {
+    const accountButton = dialogs.last().getByRole("button", { name: new RegExp(account.username) });
+    await accountButton.click();
+    const form = dialogs.last();
+    const chatId = form.getByLabel("شناسهٔ گفت‌وگوی بله (اختیاری)", { exact: true });
+    const active = form.getByRole("checkbox", { name: "حساب فعال", exact: true });
+    expect(await active.isChecked()).toBe(account.active);
+    await chatId.fill(account.chatId);
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().endsWith("/users") && response.request().postDataJSON()?.action === "update",
+      ),
+      form.getByRole("button", { name: "ثبت", exact: true }).click(),
+    ]);
+    expect(saved.status(), await saved.text()).toBe(200);
+    await expect(dialogs).toHaveCount(2);
+    await accountButton.click();
+    await expect(chatId).toHaveValue(account.chatId);
+    expect(await active.isChecked()).toBe(account.active);
+    await closeTop(page);
+  }
+});
+
 test("direct meeting search shows dates, people and actions without opening a search dialog", async ({
   page,
 }) => {
