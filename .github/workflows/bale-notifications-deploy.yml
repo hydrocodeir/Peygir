@@ -1,0 +1,103 @@
+name: Publish Bale notifications and nightly agenda
+
+on:
+  push:
+    tags: [deploy-bale-notifications-4.11.12]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: peygir-android-update
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RELEASE_COMMIT: 621fc7aa29468e59bc70f4aeca476d1c1d86425a
+
+jobs:
+  server_checks:
+    name: Test and package web/API
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: vps/package-lock.json
+      - name: Validate release tooling and run server tests
+        run: |
+          git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main
+          python3 -m unittest discover -s scripts/ci/tests -v
+          bash scripts/ci/tests/deploy_smoke.sh
+          bash scripts/ci/tests/server_deploy_smoke.sh
+          npm ci --prefix vps --ignore-scripts
+          npm test --prefix vps
+      - name: Run web browser tests
+        id: browser_checks
+        working-directory: vps
+        run: |
+          npx playwright install --with-deps chromium webkit
+          npx playwright test
+      - name: Save browser failure report
+        if: failure() && steps.browser_checks.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-check-reports
+          path: verification/pwa-browser-results.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Create server deployment package
+        id: package
+        run: |
+          python3 scripts/ci/server_release.py --commit "$RELEASE_COMMIT" --output "$RUNNER_TEMP/server.tar.gz"
+          python3 -c 'import json,os; print("version="+json.load(open("vps/package.json"))["version"],file=open(os.environ["GITHUB_OUTPUT"],"a"))'
+      - name: Verify packaged Docker image, offline backup and migration
+        run: |
+          mkdir "$RUNNER_TEMP/server-context"
+          tar -xzf "$RUNNER_TEMP/server.tar.gz" -C "$RUNNER_TEMP/server-context"
+          docker build -t peygir-api:automation-check -f "$RUNNER_TEMP/server-context/vps/Dockerfile" "$RUNNER_TEMP/server-context"
+          python3 scripts/ci/tests/server_docker_integration.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-release
+          path: ${{ runner.temp }}/server.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+  server_deploy:
+    name: Back up and upgrade web/API on VPS
+    needs: server_checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: server-release
+          path: ${{ runner.temp }}/server-release/
+      - name: Deploy tested server image using existing private settings
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/root/peygir/Peygir-VPS' }}
+          UPDATE_ORIGIN: ${{ vars.UPDATE_ORIGIN || 'https://peygir.hydrocode.ir' }}
+          SERVER_VERSION: ${{ needs.server_checks.outputs.version }}
+        run: bash scripts/ci/deploy_server.sh publish "$RUNNER_TEMP/server-release/server.tar.gz" "$SERVER_VERSION" "$RELEASE_COMMIT"
