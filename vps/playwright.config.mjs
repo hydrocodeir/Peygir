@@ -7,6 +7,7 @@ export default defineConfig({
   workers: 1,
   reporter: [
     ["list"],
+    ...(process.env.GITHUB_ACTIONS === "true" ? [["github"]] : []),
     ["json", { outputFile: "../verification/pwa-browser-results.json" }],
   ],
   outputDir: "../.local-build/pwa-browser",
