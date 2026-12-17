@@ -288,7 +288,7 @@ class MainActivity : ComponentActivity() {
     var lastPrincipal by remember {mutableStateOf(OrgAccess.company(context)+"|"+OrgAccess.id(context))}
     LaunchedEffect(accountRevision,data.tasks,data.meetings) {
         val principal=OrgAccess.company(context)+"|"+OrgAccess.id(context)
-        if(principal!=lastPrincipal) {if(editTask!=null) discardEditor();editMeeting=null;newMeetingTemplate=null;newMeetingStart=null;selectedMeeting=0;lastPrincipal=principal}
+        if(principal!=lastPrincipal) {if(editTask!=null) discardEditor();editMeeting=null;deletingMeeting=null;newMeetingTemplate=null;newMeetingStart=null;selectedMeeting=0;lastPrincipal=principal}
         if(deputy && editTask!=null) {val id=decodeTask(editTask!!).id;if(id>0 && data.tasks.none{it.id==id}) discardEditor()}
         if(selectedMeeting>0 && data.meetings.none{it.id==selectedMeeting}) selectedMeeting=0
     }
@@ -332,7 +332,19 @@ class MainActivity : ComponentActivity() {
                                     1 -> TaskListScreen(data,today,filter,{filter=it},::openTask,
                                         {id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},
                                         add=if(deputy || loading || busy) null else ({newTask()}))
-                                    2 -> if(selectedMeeting==0L) calendarState.SaveableStateProvider(calendarVersion) {MeetingCalendarScreen(data,{openMeeting(it,2)},{newMeeting(it)},if(deputy) null else ({deletingMeeting=it}),initialDay=calendarDay,initialMode=calendarMode,createAt={day,start->newMeeting(day,start)},active=page==2,focusVersion=calendarFocus,clock=calendarClock)} else MeetingDetail(data,selectedMeeting,today,::openTask,{id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},{if(!deputy) editMeeting=selectedMeeting},{newTask(selectedMeeting)},if(deputy) null else ({deletingMeeting=selectedMeeting}),copy=if(deputy) null else ({data.meetings.find{it.id==selectedMeeting}?.let(::copyMeeting)}),reminderChange={lead->val id=selectedMeeting;action(""){store.syncDb{MeetingAlerts.save(it,id,lead)}}})
+                                    2 -> if(selectedMeeting==0L) calendarState.SaveableStateProvider(calendarVersion) {
+                                        MeetingCalendarScreen(data,{openMeeting(it,2)},{newMeeting(it)},if(deputy) null else ({deletingMeeting=it}),initialDay=calendarDay,initialMode=calendarMode,createAt={day,start->newMeeting(day,start)},active=page==2,focusVersion=calendarFocus,clock=calendarClock)
+                                    } else MeetingDetail(
+                                        data,selectedMeeting,today,::openTask,{id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},
+                                        {if(!deputy) editMeeting=selectedMeeting},{newTask(selectedMeeting)},
+                                        if(deputy) null else ({deletingMeeting=selectedMeeting}),
+                                        copy=if(deputy) null else ({data.meetings.find{it.id==selectedMeeting}?.let(::copyMeeting)}),
+                                        reminderChange={lead->val id=selectedMeeting;action(""){store.syncDb{MeetingAlerts.save(it,id,lead)}}},
+                                        cancellationChange=if(deputy) null else ({cancelled->
+                                            val id=selectedMeeting
+                                            action(if(cancelled) "جلسه لغو شد" else "جلسه دوباره فعال شد") {store.cancelMeeting(id,cancelled)}
+                                        }),
+                                    )
                                     3 -> key(reviewRequestVersion) {
                                         TodayScreen(data,today,minuteNow,reviewDay,{reviewDay=it},::openTask,
                                             {id,s->action("وضعیت به‌روز شد"){store.status(id,s)}},{openMeeting(it,3)},
@@ -368,12 +380,52 @@ class MainActivity : ComponentActivity() {
         } }
         editMeeting?.let { id -> key(id,newMeetingTemplate) {
             val template=if(id==0L) newMeetingTemplate?.let{runCatching{MeetingCopies.decode(it)}.getOrNull()} else null
-            MeetingEditor(data.meetings.find{it.id==id} ?: template ?: Meeting(date=newMeetingDay),busy,{editMeeting=null;newMeetingTemplate=null;newMeetingStart=null},save={m->var saved=0L;action("جلسه ثبت شد",{editMeeting=null;newMeetingTemplate=null;newMeetingStart=null;openMeeting(saved,meetingReturnPage)}){saved=store.saveMeetingSeries(m)}},delete=if(id>0) ({deletingMeeting=id}) else null,feedback=editorFeedback,initialStart=if(id==0L) newMeetingStart else null,allMeetings=data.meetings,copied=template!=null)
+            val original=data.meetings.find{it.id==id}
+            if(id==0L || original!=null) {
+                fun closeEditor() {editMeeting=null;newMeetingTemplate=null;newMeetingStart=null}
+                fun saveMeeting(meeting: Meeting, scope: MeetingScope) {
+                    var saved=0L
+                    action("جلسه ثبت شد",{closeEditor();openMeeting(saved,meetingReturnPage)}) {
+                        saved=store.saveMeetingSeries(meeting,scope,original)
+                    }
+                }
+                MeetingEditor(
+                    original ?: template ?: Meeting(date=newMeetingDay),busy,::closeEditor,
+                    save={saveMeeting(it,MeetingScope.SINGLE)},delete=if(id>0) ({deletingMeeting=id}) else null,
+                    feedback=editorFeedback,initialStart=if(id==0L) newMeetingStart else null,
+                    allMeetings=data.meetings,copied=template!=null,saveScoped=::saveMeeting,
+                )
+            }
         } }
-        deletingMeeting?.let { id ->
+        deletingMeeting?.takeUnless{deputy}?.let { id -> key(id) {
             val meeting=data.meetings.find{it.id==id}
-            if(meeting!=null) AlertDialog(onDismissRequest={if(!busy) deletingMeeting=null},title={Text("حذف جلسه؟")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){Text("«${meeting.title}» حذف می‌شود. مصوبات، یادآوری‌ها و صداهای آن حفظ می‌شوند و دیگر به این جلسه متصل نیستند.");if(editorFeedback.isNotBlank()) Text(editorFeedback,color=MaterialTheme.colorScheme.error)}},confirmButton={TextButton(onClick={action("جلسه حذف شد",{deletingMeeting=null;if(selectedMeeting==id) selectedMeeting=0;if(editMeeting==id) editMeeting=null}){store.deleteMeeting(id)}},enabled=!busy){Text(if(busy) "در حال حذف…" else "حذف",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton(onClick={deletingMeeting=null},enabled=!busy){Text("انصراف")}})
-        }
+            if(meeting!=null) {
+                var deletionScope by rememberSaveable {mutableStateOf(MeetingScope.SINGLE)}
+                AlertDialog(
+                    onDismissRequest={if(!busy) deletingMeeting=null},
+                    title={Text("حذف جلسه؟")},
+                    text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Text("«${meeting.title}»")
+                        if(meeting.series!=null) MeetingScopeOptions(deletionScope,{deletionScope=it},enabled=!busy)
+                        Text("مصوبات، یادآوری‌ها و صداهای جلسات حذف‌شده به‌صورت مستقل حفظ می‌شوند.")
+                        TextButton(onClick={
+                            action(if(meeting.cancelled) "جلسه دوباره فعال شد" else "وضعیت جلسه به لغوشده تغییر کرد",{deletingMeeting=null}) {
+                                store.cancelMeeting(id,!meeting.cancelled)
+                            }
+                        },enabled=!busy) {Text(if(meeting.cancelled) "فعال‌کردن دوبارهٔ همین جلسه" else "علامت‌گذاری همین جلسه به‌عنوان لغوشده")}
+                        if(editorFeedback.isNotBlank()) Text(editorFeedback,color=MaterialTheme.colorScheme.error)
+                    }},
+                    confirmButton={TextButton(onClick={
+                        action("حذف انجام شد",{
+                            deletingMeeting=null
+                            if(data.meetings.none{it.id==selectedMeeting}) selectedMeeting=0
+                            if(editMeeting!=0L && data.meetings.none{it.id==editMeeting}) editMeeting=null
+                        }) {store.deleteMeeting(id,deletionScope)}
+                    },enabled=!busy) {Text(if(busy) "در حال حذف…" else "حذف",color=MaterialTheme.colorScheme.error)}},
+                    dismissButton={TextButton(onClick={deletingMeeting=null},enabled=!busy){Text("انصراف")}},
+                )
+            }
+        } }
     }
 }
 
@@ -457,7 +509,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-@Composable fun MeetingDetail(data: Snapshot,id: Long,today: Long,edit: (Resolution)->Unit,status: (Long,Status)->Unit,editMeeting: ()->Unit,add: ()->Unit,delete: (() -> Unit)? = null,copy: (() -> Unit)? = null,reminderChange: ((Int?)->Unit)?=null) {
+@Composable fun MeetingDetail(data: Snapshot,id: Long,today: Long,edit: (Resolution)->Unit,status: (Long,Status)->Unit,editMeeting: ()->Unit,add: ()->Unit,delete: (() -> Unit)? = null,copy: (() -> Unit)? = null,reminderChange: ((Int?)->Unit)?=null,cancellationChange: ((Boolean)->Unit)?=null) {
     val context=LocalContext.current;val deputy=OrgAccess.deputy(context);val role=OrgAccess.role(context)
     val people by Organization.members.collectAsState()
     val m=data.meetings.find{it.id==id} ?: return
@@ -469,6 +521,8 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.testTag("section_swipe_2"),verticalAlignment=Alignment.Top) {Text(m.title,Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold);PageActions("گزینه‌های جلسه",buildList {
                 if(!deputy) add(PageAction("ویرایش جلسه",editMeeting,"meeting_edit"))
                 if(!deputy && copy!=null) add(PageAction("کپی جلسه",copy,"meeting_copy"))
+                if(!deputy && cancellationChange!=null)
+                    add(PageAction(if(m.cancelled) "فعال‌کردن دوبارهٔ جلسه" else "علامت‌گذاری به‌عنوان لغوشده",{cancellationChange(!m.cancelled)},"meeting_cancel"))
                 if(!deputy && delete!=null) add(PageAction("حذف جلسه",delete,"meeting_delete",true))
             })}
             Text("${Solar.label(LocalDate.ofEpochDay(m.date))} - ${m.clockLabel()}",style=MaterialTheme.typography.bodyMedium)
@@ -477,7 +531,8 @@ class MainActivity : ComponentActivity() {
                 CountLabel("شرکت‌کنندگان",names.size)
                 Text(names.joinToString("، "),style=MaterialTheme.typography.bodyMedium,modifier=Modifier.fillMaxWidth().testTag("meeting_attendees"))
             }
-            if(m.reserved) Text("جلسه رزرو است؛ برای ثبت مصوبه ابتدا رزرو را بردارید.",color=ReservationColors.ink,modifier=Modifier.background(ReservationColors.background).padding(8.dp))
+            if(m.cancelled) Text("جلسه لغو شده",color=MaterialTheme.colorScheme.onErrorContainer,modifier=Modifier.background(MaterialTheme.colorScheme.errorContainer).padding(8.dp))
+            else if(m.reserved) Text("جلسه رزرو است؛ برای ثبت مصوبه ابتدا رزرو را بردارید.",color=ReservationColors.ink,modifier=Modifier.background(ReservationColors.background).padding(8.dp))
             if(!deputy && !m.reserved) Button(onClick=add,modifier=Modifier.fillMaxWidth()){Icon(Icons.Outlined.Add,null);Spacer(Modifier.width(6.dp));Text("ثبت مصوبه")}
             MoreDetails(more,{more=!more},"meeting_detail_more")
             if(more) {

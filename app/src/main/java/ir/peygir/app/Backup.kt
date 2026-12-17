@@ -111,7 +111,7 @@ object Backup {
             fun day(d: Long)=d in WidgetDays.min..WidgetDays.max
             require(meetings.all {it.title.isNotBlank() && day(it.date) && runCatching{MeetingRecurrence.expand(it)}.isSuccess})
             fun accountRef(value: String?)=value==null || Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").matches(value)
-            require(meetings.all {it.guests.size<=200 && it.guests.all{n->n.isNotBlank() && n.length<=200} && it.guests.distinctBy{n->Owners.key(n)}.size==it.guests.size && it.attendees.size<=200 && it.attendees.distinct().size==it.attendees.size && it.attendees.all {id->accountRef(id)} && accountRef(it.series) && (it.repeat=="NONE" || (it.series!=null && it.until!=null && it.until in it.date..it.date+366))})
+            require(meetings.all {it.guests.size<=200 && it.guests.all{n->n.isNotBlank() && n.length<=200} && it.guests.distinctBy{n->Owners.key(n)}.size==it.guests.size && it.attendees.size<=200 && it.attendees.distinct().size==it.attendees.size && it.attendees.all {id->accountRef(id)} && accountRef(it.series) && (it.seriesDate==null || it.series!=null && day(it.seriesDate)) && (it.repeat=="NONE" || (it.series!=null && it.until!=null && it.until in it.scheduledDate..it.scheduledDate+366))})
             require(tasks.all {accountRef(it.assignee) && accountRef(it.approvedBy) && it.submitted>=0 && it.approved>=0})
             require(tasks.none{t->meetings.any{it.id==t.meetingId && it.reserved}}) {"پشتیبان شامل مصوبه برای جلسهٔ رزرو است."}
             require(tasks.all{it.created>=0 && (it.extension==null || runCatching {

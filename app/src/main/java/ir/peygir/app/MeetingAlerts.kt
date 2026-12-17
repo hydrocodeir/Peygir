@@ -33,7 +33,7 @@ internal object MeetingAlerts {
     }
     fun plans(data: Snapshot,defaultLead: Int,zone: ZoneId=ZoneId.systemDefault()): List<MeetingAlertPlan> = data.meetings.mapNotNull{m->
         val lead=m.alertMinutes ?: defaultLead
-        if(lead<0 || m.start==null || m.end==null || m.end<=m.start) null else {
+        if(m.cancelled || lead<0 || m.start==null || m.end==null || m.end<=m.start) null else {
             val day=LocalDate.ofEpochDay(m.date)
             val start=day.atStartOfDay().plusMinutes(m.start.toLong()).atZone(zone).toInstant().toEpochMilli()
             val end=day.atStartOfDay().plusMinutes(m.end.toLong()).atZone(zone).toInstant().toEpochMilli()

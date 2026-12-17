@@ -69,6 +69,23 @@ test("participant conflicts include normalized guest names but allow touching en
     0,
   );
   assert.equal(C.conflicts(base, [r], "existing").length, 0);
+  assert.equal(C.conflicts(base, [{ ...r, payload: { ...base, cancelled: true } }]).length, 0);
+});
+test("recurrence edit scopes follow the original order of moved occurrences", () => {
+  const first = C.epoch(1405, 6, 1);
+  const rows = [0, 7, 14].map((days, id) => ({
+    id,
+    payload: { title: "جلسه", date: first+days, series: "one", notes: String(id) },
+  }));
+  const original = rows[1].payload;
+  rows[1].payload = C.applySeriesEdit(original, original, { ...original, date: first+21 });
+  assert.equal(rows[1].payload.seriesDate, first+7);
+  assert.deepEqual(C.recurrenceTargets(rows[1], rows, "following").map((r) => r.id), [1, 2]);
+  assert.deepEqual(C.recurrenceTargets(rows[2], rows, "following").map((r) => r.id), [2]);
+  assert.deepEqual(C.recurrenceTargets(rows[2], rows, "single").map((r) => r.id), [2]);
+  assert.equal(C.recurrenceTargets(rows[2], rows, "all").length, 3);
+  const updated = C.applySeriesEdit(rows[2].payload, rows[1].payload, { ...rows[1].payload, title: "عنوان تازه" });
+  assert.deepEqual(updated, { ...rows[2].payload, title: "عنوان تازه" });
 });
 test("dense events stay selectable and suggestions search both first and family names across 50 people", () => {
   const rows = Array.from({ length: 8 }, (_, i) => ({

@@ -36,6 +36,55 @@ class OrganizationTest {
         assertThrows(IllegalArgumentException::class.java){MeetingRecurrence.expand(Meeting(repeat="DAILY",until=LocalDate.now().plusDays(367).toEpochDay()))}
         assertThrows(IllegalArgumentException::class.java){MeetingRecurrence.expand(Meeting(start=600,end=540))}
     }
+    @Test fun seriesScopesFollowOriginalOrderAndKeepLinksAndIndividualChanges() {
+        val first=LocalDate.now().toEpochDay()
+        store.saveMeetingSeries(Meeting(title="جلسه",date=first,repeat="DAILY",until=first+3))
+        val episodes=store.snapshot().meetings.sortedBy{it.date}
+        val (one,two,three,four)=episodes
+        store.saveTask(Resolution(title="مصوبه",owner="احمدی",meetingId=two.id),emptyList())
+        store.saveMeetingSeries(two.copy(date=first+20,notes="یادداشت این نوبت"))
+        store.cancelMeeting(four.id,true)
+        val moved=store.snapshot().meetings.single{it.id==two.id}
+        store.saveMeetingSeries(moved.copy(title="عنوان تازه"),MeetingScope.FOLLOWING)
+        val after=store.snapshot().meetings.associateBy{it.id}
+        assertEquals(one,after.getValue(one.id))
+        assertEquals("یادداشت این نوبت",after.getValue(two.id).notes)
+        assertTrue(listOf(two,three,four).all{after.getValue(it.id).title=="عنوان تازه"})
+        assertTrue(after.getValue(four.id).cancelled)
+        assertEquals(two.id,store.snapshot().tasks.single().meetingId)
+
+        store.saveMeetingSeries(after.getValue(three.id).copy(location="دفتر"),MeetingScope.ALL)
+        assertTrue(store.snapshot().meetings.all{it.location=="دفتر"})
+        val backup=ByteArrayOutputStream()
+        Backup.write(context,backup,store)
+        Backup.read(context,backup.toByteArray().inputStream()).use{assertEquals(store.snapshot(),it.data)}
+
+        store.deleteMeeting(three.id,MeetingScope.FOLLOWING)
+        assertEquals(setOf(one.id,two.id),store.snapshot().meetings.map{it.id}.toSet())
+        store.deleteMeeting(two.id,MeetingScope.ALL)
+        assertTrue(store.snapshot().meetings.isEmpty())
+        assertNull(store.snapshot().tasks.single().meetingId)
+    }
+
+    @Test fun cancellationSyncUsesExplicitRestoreAndSilencesMeetingReminders() {
+        val shared=SharedStore(store)
+        shared.bind("https://test.invalid",id())
+        val remote=id()
+        val payload=JSONObject().put("title","جلسه").put("notes","")
+            .put("date",LocalDate.now().toEpochDay()).meetingOrganization(Meeting())
+        val record=JSONObject().put("kind","meeting").put("id",remote)
+            .put("revision",1).put("deleted",false).put("payload",payload)
+        shared.receive(record)
+        val meetingId=store.snapshot().meetings.single().id
+        store.cancelMeeting(meetingId,true)
+        val cancellation=shared.prepare().single()
+        assertTrue(cancellation.operation.getJSONObject("payload").getBoolean("cancelled"))
+        assertTrue(MeetingAlerts.plans(store.snapshot(),15).isEmpty())
+        shared.receive(record.put("revision",2).put("payload",payload.put("cancelled",true)),cancellation,accepted=true)
+        store.cancelMeeting(meetingId,false)
+        assertFalse(shared.prepare().single().operation.getJSONObject("payload").getBoolean("cancelled"))
+        assertEquals(meetingId,MeetingAlerts.plans(store.snapshot(),15).single().meeting.id)
+    }
     @Test fun meetingStoreRequiresACompleteValidTimeRangeAndSortsHoursRegardlessOfInsertOrder() {
         assertThrows(IllegalArgumentException::class.java){store.saveMeeting(Meeting(title="بدون ساعت",start=null,end=null))}
         assertThrows(IllegalArgumentException::class.java){store.saveMeeting(Meeting(title="ناقص",start=600,end=null))}
@@ -115,7 +164,7 @@ class OrganizationTest {
         db.version=5;db.close()
         val upgraded=Store(context,name)
         try {
-            val data=upgraded.snapshot();assertEquals(11,upgraded.readableDatabase.version);assertEquals("جلسهٔ قبلی",data.meetings.single().title);assertNull(data.tasks.single().assignee)
+            val data=upgraded.snapshot();assertEquals(12,upgraded.readableDatabase.version);assertEquals("جلسهٔ قبلی",data.meetings.single().title);assertNull(data.tasks.single().assignee)
             val pending=SharedStore(upgraded).prepare();assertEquals(3,pending.size)
             val deleted=pending.single{it.operation.getBoolean("deleted")}.operation
             assertTrue(deleted.getJSONObject("payload").has("assignee"));assertTrue(deleted.getJSONObject("payload").has("submitted"));assertEquals(deletedRemote,deleted.getString("recordId"))

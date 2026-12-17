@@ -17,6 +17,8 @@ async function fixture(fn) {
     await db.exec(await readFile('migrations/0007_meeting_creator.sql','utf8'));
     await db.exec(await readFile('migrations/0004_push_accounts.sql','utf8'));
     await db.exec(await readFile('migrations/0008_push_sync_priority.sql','utf8'));
+    const baleMigration=await readFile('migrations/0009_bale.sql','utf8');
+    await db.batch(baleMigration.split(';').map(sql=>sql.trim()).filter(Boolean).map(sql=>db.prepare(sql)));
     const ws=uuid(),other=uuid(),users={};
     for(const w of [ws,other]) await db.prepare('INSERT INTO workspaces VALUES(?,?)').bind(w,'Company').run();
     for(const [name,role,workspace] of [['assistant','assistant',ws],['manager','manager',ws],['a','deputy',ws],['b','deputy',ws],['foreign','deputy',other]]) {
@@ -37,6 +39,27 @@ test('organization meetings require both start and end times with a strictly inc
   const m=meeting([]);
   for(const times of [{start:null,end:null},{start:600,end:null},{start:600,end:600},{start:600,end:540}]) assert.equal((await sync('assistant',[{...m,id:uuid(),recordId:uuid(),payload:{...m.payload,...times}}])).status,400);
   assert.equal((await sync('assistant',[m])).data.results[0].ok,true);
+}));
+test('cancellation and a moved occurrence sync without removing the meeting or its linked task',()=>fixture(async({sync,users})=>{
+  const m=meeting([users.a]);
+  Object.assign(m.payload,{repeat:'WEEKLY',until:m.payload.date+7,series:uuid()});
+  const t=task(users.a,m.recordId);
+  assert.equal((await sync('assistant',[m,t])).status,200);
+
+  const moved=edit(m,{date:m.payload.date+14,seriesDate:m.payload.date,cancelled:true});
+  const saved=await sync('manager',[moved]);
+  assert.equal(saved.status,200);
+  assert.equal(saved.data.results[0].record.deleted,false);
+  const deputy=await sync('a');
+  assert.equal(deputy.data.changes.find(r=>r.kind==='meeting').payload.cancelled,true);
+  assert.equal(deputy.data.changes.find(r=>r.kind==='task').payload.meeting,m.recordId);
+
+  const legacy=await sync('assistant',[edit(m,{notes:'updated by an older client'},2)]);
+  assert.equal(legacy.data.results[0].record.payload.cancelled,true);
+  assert.equal(legacy.data.results[0].record.payload.seriesDate,m.payload.date);
+  const restored=await sync('manager',[edit(moved,{cancelled:false},3)]);
+  assert.equal(restored.data.results[0].record.payload.cancelled,undefined);
+  assert.equal(restored.data.results[0].record.payload.seriesDate,m.payload.date);
 }));
 test('deputies receive only their tasks, their followups and invited meetings, including on a fresh full sync',()=>fixture(async({sync,users})=>{
   const m=meeting([users.a,users.b]),a=task(users.a,m.recordId),b=task(users.b,m.recordId),unassigned=task(null);

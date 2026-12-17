@@ -73,7 +73,7 @@ internal class SharedStore(private val store: Store) {
             fun num(key: String)=c.getLong(c.getColumnIndexOrThrow(key))
             val p=JSONObject()
             when(kind) {
-                "meeting"->{p.put("title",str("title"));p.put("date",num("date"));p.put("notes",str("notes"));p.put("reserved",num("reserved")==1L);p.put("creator",str("creator") ?: JSONObject.NULL);p.put("start",if(c.isNull(c.getColumnIndexOrThrow("start"))) JSONObject.NULL else num("start"));p.put("end",if(c.isNull(c.getColumnIndexOrThrow("end"))) JSONObject.NULL else num("end"));p.put("location",str("location"));p.put("attendees",JSONArray(str("attendees")));p.put("guests",JSONArray(str("guests")));p.put("repeat",str("repeat_rule"));p.put("until",if(c.isNull(c.getColumnIndexOrThrow("repeat_until"))) JSONObject.NULL else num("repeat_until"));p.put("series",str("series") ?: JSONObject.NULL)}
+                "meeting"->p.put("title",str("title")).put("date",num("date")).put("notes",str("notes")).meetingOrganization(Meeting().withOrganization(c))
                 "task"->{
                     listOf("title","description","owner","priority","status").forEach {p.put(it,str(it))};p.put("due",num("due"))
                     p.put("meeting",if(c.isNull(c.getColumnIndexOrThrow("meeting_id"))) JSONObject.NULL else identity(db,"meeting",num("meeting_id")))
@@ -102,7 +102,12 @@ internal class SharedStore(private val store: Store) {
                 if(kind=="meeting" && !raw.has("attendees")) raw.meetingOrganization(Meeting())
                 if(kind=="task" && !raw.has("assignee")) raw.taskOrganization(Resolution())
                 // Creator is server-owned. Omit it on writes to remain compatible with pre-4.11 servers.
-                val outgoing=JSONObject(raw.toString()).apply{if(kind=="meeting") remove("creator")}
+                val outgoing=JSONObject(raw.toString())
+                if(kind=="meeting") {
+                    outgoing.remove("creator")
+                    if(data!=null && !data.optBoolean("cancelled") && JSONObject(state.second).optBoolean("cancelled"))
+                        outgoing.put("cancelled",false)
+                }
                 if(kind=="task" && outgoing.optString("reviewNote").isNotBlank()) {
                     val note=outgoing.getString("reviewNote").trim().replace(Regex("\\s+")," ")
                     val prefix=if(outgoing.optString("status")==Status.REVIEW.name) "گزارش انجام: " else "دلیل بازگشت: "

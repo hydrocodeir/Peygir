@@ -150,14 +150,18 @@ object MeetingTimeline {
         Text("بدون\nساعت",Modifier.width(gutter),fontSize=9.sp,lineHeight=13.sp,textAlign=TextAlign.Center)
         days.forEach {day->val records=meetings.filter{it.date==day}
             Box(Modifier.weight(1f).heightIn(min=38.dp).padding(1.dp)) {
-                if(records.isNotEmpty()) Surface(onClick={if(records.size==1) open(records.first().id) else show=day},shape=RoundedCornerShape(6.dp),color=MaterialTheme.colorScheme.secondaryContainer) {
-                    if(records.size==1) Text(records.first().title,Modifier.padding(4.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=10.sp,lineHeight=14.sp)
-                    else Box(Modifier.padding(4.dp),contentAlignment=Alignment.Center){CountBadge(records.size,"جلسات بدون ساعت")}
+                if(records.isNotEmpty()) {
+                    val scheme=MaterialTheme.colorScheme
+                    val (background,ink)=(records.firstOrNull{it.cancelled} ?: records.first()).calendarColors(scheme.secondaryContainer,scheme.onSecondaryContainer)
+                    Surface(onClick={if(records.size==1) open(records.first().id) else show=day},shape=RoundedCornerShape(6.dp),color=background,contentColor=ink) {
+                        if(records.size==1) Text(records.first().calendarTitle,Modifier.padding(4.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=10.sp,lineHeight=14.sp)
+                        else Box(Modifier.padding(4.dp),contentAlignment=Alignment.Center){CountBadge(records.size,"جلسات بدون ساعت")}
+                    }
                 }
             }
         }
     }
-    show?.let {day->AlertDialog(onDismissRequest={show=null},title={Text(Solar.label(LocalDate.ofEpochDay(day)))},text={Column {meetings.filter{it.date==day}.forEach{m->TextButton(onClick={show=null;open(m.id)}){Text(m.title)}}}},confirmButton={TextButton(onClick={show=null}){Text("بستن")}})}
+    show?.let {day->AlertDialog(onDismissRequest={show=null},title={Text(Solar.label(LocalDate.ofEpochDay(day)))},text={Column {meetings.filter{it.date==day}.forEach{m->TextButton(onClick={show=null;open(m.id)}){Text(m.calendarTitle)}}}},confirmButton={TextButton(onClick={show=null}){Text("بستن")}})}
 }
 
 @Composable private fun DayTimeColumn(day: Long,meetings: List<MeetingPlacement>,weekly: Boolean,hourHeight: androidx.compose.ui.unit.Dp,open: (Long)->Unit,modifier: Modifier,create: ((Long,Int)->Unit)?,pickTime: ((Long)->Unit)?) {
@@ -188,13 +192,14 @@ object MeetingTimeline {
             val m=placement.meeting;val start=placement.start;val end=placement.end
             val column=width/placement.lanes;val height=hourHeight*((end-start)/60f)
             val palette=listOf(scheme.primaryContainer to scheme.onPrimaryContainer,scheme.secondaryContainer to scheme.onSecondaryContainer,scheme.tertiaryContainer to scheme.onTertiaryContainer)
-            val (color,ink)=if(m.reserved) ReservationColors.background to ReservationColors.ink else palette[(m.id%palette.size).toInt().coerceAtLeast(0)]
+            val (background,textColor)=palette[(m.id%palette.size).toInt().coerceAtLeast(0)]
+            val (color,ink)=m.calendarColors(background,textColor)
             Surface(onClick={open(m.id)},shape=RoundedCornerShape(if(weekly) 5.dp else 10.dp),color=color,contentColor=ink,
-                modifier=Modifier.offset(x=column*placement.lane,y=hourHeight*(start/60f)).width(column).height(height).padding(1.dp).testTag("meeting_card_${m.id}").semantics{contentDescription="${m.title}، ${Solar.label(LocalDate.ofEpochDay(day))}، ${m.clockLabel()}"}) {
+                modifier=Modifier.offset(x=column*placement.lane,y=hourHeight*(start/60f)).width(column).height(height).padding(1.dp).testTag("meeting_card_${m.id}").semantics{contentDescription="${m.calendarTitle}، ${Solar.label(LocalDate.ofEpochDay(day))}، ${m.clockLabel()}"}) {
                 val line=titleLine
                 val compact=height<line*2+16.dp
                 Column(Modifier.fillMaxSize().padding(horizontal=if(weekly) 3.dp else 8.dp,vertical=if(compact) 1.dp else 6.dp),verticalArrangement=if(compact) Arrangement.Center else Arrangement.Top) {
-                    Text(if(m.reserved) "رزرو: ${m.title}" else m.title,style=titleStyle,maxLines=if(compact) 1 else ((height.value-14)/line.value).toInt().coerceIn(1,if(weekly) 6 else 3),overflow=TextOverflow.Ellipsis,modifier=Modifier.fillMaxWidth().testTag("meeting_title_${m.id}"))
+                    Text(m.calendarTitle,style=titleStyle,maxLines=if(compact) 1 else ((height.value-14)/line.value).toInt().coerceIn(1,if(weekly) 6 else 3),overflow=TextOverflow.Ellipsis,modifier=Modifier.fillMaxWidth().testTag("meeting_title_${m.id}"))
                     if(!weekly && height>100.dp && m.location.isNotBlank()) Text(m.location,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     if(expanded && height>160.dp) {
                         if(weekly && m.location.isNotBlank()) Text(m.location,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -205,7 +210,10 @@ object MeetingTimeline {
         }
         dense.forEach {group->
             val groupHeight=hourHeight*((group.end-group.start)/60f)
-            Surface(onClick={show=group},shape=RoundedCornerShape(8.dp),color=scheme.secondaryContainer,contentColor=scheme.onSecondaryContainer,
+            val hasCancelled=group.meetings.any{it.cancelled}
+            Surface(onClick={show=group},shape=RoundedCornerShape(8.dp),
+                color=if(hasCancelled) scheme.errorContainer else scheme.secondaryContainer,
+                contentColor=if(hasCancelled) scheme.onErrorContainer else scheme.onSecondaryContainer,
                 modifier=Modifier.offset(y=hourHeight*(group.start/60f)).fillMaxWidth().height(groupHeight).padding(1.dp).testTag("meeting_dense_${day}_${group.meetings.first().id}").semantics{contentDescription="${group.meetings.size.fa()} جلسهٔ هم‌پوشان - برای مشاهده لمس کنید"}) {
                 Column(Modifier.padding(if(weekly) 3.dp else 8.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=if(weekly) Alignment.CenterHorizontally else Alignment.Start) {
                     if(weekly) CountBadge(group.meetings.size,"جلسات هم‌پوشان") else CountLabel("جلسات هم‌پوشان",group.meetings.size)
@@ -218,7 +226,7 @@ object MeetingTimeline {
     show?.let {group->AlertDialog(onDismissRequest={show=null},title={Text(Solar.label(LocalDate.ofEpochDay(day)))},text={
         LazyColumn(Modifier.heightIn(max=420.dp).testTag("dense_meeting_list"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             items(group.meetings,key={it.id}) {m->OutlinedCard(onClick={show=null;open(m.id)},modifier=Modifier.fillMaxWidth().testTag("dense_meeting_${m.id}")) {
-                Column(Modifier.padding(12.dp)) {Text(if(m.reserved) "رزرو: ${m.title}" else m.title,style=MaterialTheme.typography.titleSmall);Text(m.clockLabel(),style=MaterialTheme.typography.bodySmall)}
+                Column(Modifier.padding(12.dp)) {Text(m.calendarTitle,style=MaterialTheme.typography.titleSmall,color=if(m.cancelled) scheme.error else LocalContentColor.current);Text(m.clockLabel(),style=MaterialTheme.typography.bodySmall)}
             }}
         }
     },confirmButton={TextButton(onClick={show=null}){Text("بستن")}})}

@@ -539,6 +539,7 @@ export function createWebApplication({
               enqueue("reminder", r.id, `task:${r.id}:${time}`, { at: time });
         if (
           r.kind === "meeting" &&
+          !r.payload.cancelled &&
           pref.meetingLead >= 0 &&
           r.payload.start !== null &&
           r.payload.end !== null
@@ -634,7 +635,7 @@ export function createWebApplication({
             continue;
           if (
             event.kind === "meetingReminder" &&
-            (pref.meetingLead !== meta.lead ||
+            (record.payload.cancelled || pref.meetingLead !== meta.lead ||
               record.payload.date !== meta.day ||
               record.payload.start !== meta.start ||
               officeTime(meta.day, record.payload.end) <= now())

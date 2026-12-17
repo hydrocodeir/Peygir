@@ -1,12 +1,11 @@
 package ir.peygir.app
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -21,8 +20,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -32,7 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
+import androidx.compose.ui.unit.LayoutDirection
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -48,7 +49,7 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
     var day by rememberSaveable {mutableLongStateOf(initialDay.coerceIn(min,max))}
     var navigation by remember {mutableIntStateOf(0)}
     var query by rememberSaveable {mutableStateOf("")};var searchOpen by rememberSaveable {mutableStateOf(false)};var picker by remember {mutableStateOf(false)}
-    val counts=remember(data.meetings){data.meetings.groupingBy{it.date}.eachCount()}
+    val byDay=remember(data.meetings){data.meetings.groupBy{it.date}}
     val date=LocalDate.ofEpochDay(day)
     val daily=mode!="MONTH"
     val monthCellHeight=with(LocalDensity.current){22.sp.toDp()+18.sp.toDp()+12.dp}.coerceAtLeast(60.dp)
@@ -116,8 +117,21 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
             } else {
                 val pageDay=day
                 val pageDate=LocalDate.ofEpochDay(pageDay);val pageMonth=Solar.monthStart(pageDate)
-                val shown=remember(data.meetings,pageDay) {data.meetings.filter{it.date==pageDay}.sortedWith(MeetingSchedule.order)}
-                LazyColumn(Modifier.fillMaxSize().testTag("meeting_month_list"),contentPadding=PaddingValues(16.dp,6.dp,16.dp,24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                val shown=remember(byDay,pageDay) {byDay[pageDay].orEmpty().sortedWith(MeetingSchedule.order)}
+                val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
+                val turnMonth by rememberUpdatedState<(Int)->Unit> { delta ->
+                    val target=if(delta>0) Solar.nextMonth(pageMonth) else Solar.previousMonth(pageMonth)
+                    if(target.toEpochDay() in min..max) go(target.toEpochDay())
+                }
+                LazyColumn(Modifier.fillMaxSize().testTag("meeting_month_list").pointerInput(rtl) {
+                    var drag=0f
+                    detectHorizontalDragGestures(
+                        onDragStart={drag=0f},
+                        onDragEnd={
+                            if(kotlin.math.abs(drag)>=48.dp.toPx()) turnMonth(if((drag>0)==rtl) 1 else -1)
+                        },
+                    ) {_,distance->drag+=distance}
+                },contentPadding=PaddingValues(16.dp,6.dp,16.dp,24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     item {Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surfaceContainerLow) {Column(Modifier.padding(8.dp)) {
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             IconButton(onClick={move(-1)},enabled=pageMonth.toEpochDay()>min){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"بازهٔ قبل")}
@@ -129,13 +143,19 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
                         val leading=(pageMonth.dayOfWeek.value+1)%7;val length=ChronoUnit.DAYS.between(pageMonth,Solar.nextMonth(pageMonth)).toInt()
                         repeat((leading+length+6)/7) {r->Row {repeat(7) {col->val d=r*7+col-leading
                             Box(Modifier.weight(1f).height(monthCellHeight)) {if(d in 0 until length) {
-                                val epoch=pageMonth.plusDays(d.toLong()).toEpochDay();val count=counts[epoch] ?: 0;val chosen=pageDay==epoch
+                                val epoch=pageMonth.plusDays(d.toLong()).toEpochDay()
+                                val meetings=byDay[epoch].orEmpty()
+                                val count=meetings.size;val cancelled=meetings.count{it.cancelled};val chosen=pageDay==epoch
                                 val cellColor=when {chosen->MaterialTheme.colorScheme.primary;count>0->MaterialTheme.colorScheme.primaryContainer;else->MaterialTheme.colorScheme.surfaceContainerLow}
                                 val ink=when {chosen->MaterialTheme.colorScheme.onPrimary;count>0->MaterialTheme.colorScheme.onPrimaryContainer;else->MaterialTheme.colorScheme.onSurface}
-                                Surface(onClick={if(count==0 && creator!=null) pickStart(epoch) else go(epoch)},enabled=epoch in min..max,shape=RoundedCornerShape(12.dp),color=cellColor,contentColor=ink,modifier=Modifier.fillMaxSize().padding(1.dp).testTag("meeting_day_$epoch").semantics{selected=chosen;contentDescription="${Solar.label(LocalDate.ofEpochDay(epoch))}، ${count.fa()} جلسه"}) {
+                                Surface(onClick={if(count==0 && creator!=null) pickStart(epoch) else go(epoch)},enabled=epoch in min..max,shape=RoundedCornerShape(12.dp),color=cellColor,contentColor=ink,modifier=Modifier.fillMaxSize().padding(1.dp).testTag("meeting_day_$epoch").semantics {
+                                    selected=chosen
+                                    contentDescription="${Solar.label(LocalDate.ofEpochDay(epoch))}، ${count.fa()} جلسه" +
+                                        if(cancelled>0) "، ${cancelled.fa()} لغوشده" else ""
+                                }) {
                                     Column(Modifier.padding(vertical=2.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                                         Text((d+1).fa(),style=MaterialTheme.typography.bodyMedium.copy(lineHeight=22.sp),fontWeight=if(chosen || count>0) FontWeight.Bold else FontWeight.Normal)
-                                        MeetingDayMarker(count,epoch,if(data.meetings.any{it.date==epoch && it.reserved}) androidx.compose.ui.graphics.Color(0xFFAD8000) else ink)
+                                        MeetingDayMarker(count,epoch,if(meetings.any{it.reserved}) androidx.compose.ui.graphics.Color(0xFFAD8000) else ink,cancelled>0)
                                     }
                                 }
                             }}
@@ -158,10 +178,12 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
 
 @Composable internal fun MeetingCalendarCard(m: Meeting,data: Snapshot,users: List<CompanyUser>,deputy: Boolean,open: (Long)->Unit,delete: ((Long)->Unit)?,showDate: Boolean=true) {
     val expanded=rememberUserOptions().cards=="full"
-    OutlinedCard(onClick={open(m.id)},colors=CardDefaults.outlinedCardColors(containerColor=if(m.reserved) ReservationColors.background else MaterialTheme.colorScheme.surface,contentColor=if(m.reserved) ReservationColors.ink else MaterialTheme.colorScheme.onSurface),shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth().testTag("meeting_card_${m.id}")) {
+    val scheme=MaterialTheme.colorScheme
+    val (background,ink)=m.calendarColors(scheme.surface,scheme.onSurface)
+    OutlinedCard(onClick={open(m.id)},colors=CardDefaults.outlinedCardColors(containerColor=background,contentColor=ink),shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth().testTag("meeting_card_${m.id}")) {
         Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                Text(if(m.reserved) "رزرو: ${m.title}" else m.title,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text(m.calendarTitle,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Text(if(showDate) "${Solar.label(LocalDate.ofEpochDay(m.date))} - ${m.clockLabel()}" else m.clockLabel(),style=MaterialTheme.typography.bodySmall)
                 if(expanded) {
                     if(m.location.isNotBlank()) Text(m.location,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -207,9 +229,23 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
 
 
 /** Reserve the same space on empty days so date numerals remain aligned. */
-@Composable private fun MeetingDayMarker(count: Int,day: Long,color: androidx.compose.ui.graphics.Color) {
+internal val Meeting.calendarTitle get()=when {
+    cancelled->"لغوشده: $title"
+    reserved->"رزرو: $title"
+    else->title
+}
+
+@Composable internal fun Meeting.calendarColors(background: androidx.compose.ui.graphics.Color,ink: androidx.compose.ui.graphics.Color) = when {
+    cancelled->MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+    reserved->ReservationColors.background to ReservationColors.ink
+    else->background to ink
+}
+
+@Composable private fun MeetingDayMarker(count: Int,day: Long,color: androidx.compose.ui.graphics.Color,cancelled: Boolean) {
     val height=with(LocalDensity.current){18.sp.toDp()+4.dp}
     Box(Modifier.fillMaxWidth().height(height),contentAlignment=Alignment.Center) {
-        if(count>0) CountBadge(count,"جلسات",Modifier.testTag("meeting_day_marker_$day"),containerColor=color.copy(alpha=0.14f),contentColor=color)
+        if(count>0) CountBadge(count,"جلسات",Modifier.testTag("meeting_day_marker_$day"),
+            containerColor=if(cancelled) MaterialTheme.colorScheme.errorContainer else color.copy(alpha=0.14f),
+            contentColor=if(cancelled) MaterialTheme.colorScheme.onErrorContainer else color)
     }
 }

@@ -3,9 +3,12 @@ package ir.peygir.app
 import android.app.Application
 import android.app.TimePickerDialog
 import android.content.DialogInterface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.LayoutDirection
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -55,6 +58,24 @@ class CalendarCreationTest {
         compose.onNodeWithTag("meeting_timeline_scroll").performTouchInput{swipeUp()}
         compose.onNodeWithTag("meeting_days_pager").performTouchInput{swipeRight()}
         compose.runOnIdle{assertEquals(0,count)}
+    }
+    @Test fun monthlySwipesTurnSolarMonthsFromTheGridInRtl() {
+        val first=Solar.toDate(1405,12,1)!!.toEpochDay()
+        val next=Solar.toDate(1406,1,1)!!.toEpochDay()
+        var creations=0
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                PeygirTheme("light") {
+                    MeetingCalendarScreen(Snapshot(),{},{},initialDay=first,initialMode="MONTH",createAt={_,_->creations++})
+                }
+            }
+        }
+        val month=compose.onNodeWithTag("meeting_month_list")
+        month.performTouchInput { swipe(Offset(width*0.2f,140f),Offset(width*0.8f,140f)) }
+        compose.onNodeWithTag("meeting_day_$next").assertIsDisplayed()
+        month.performTouchInput { swipe(Offset(width*0.8f,140f),Offset(width*0.2f,140f)) }
+        compose.onNodeWithTag("meeting_day_$first").assertIsDisplayed()
+        assertEquals(0,creations)
     }
     @Test fun deputyCannotCreateByTappingEmptyTimeOrEmptyMonthlyDates() {
         OrgAccess.set(context,SharedSession("https://test.invalid","","","","معاون","deputy","person"))

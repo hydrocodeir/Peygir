@@ -3,6 +3,8 @@ package ir.peygir.app
 import android.app.TimePickerDialog
 import androidx.compose.foundation.*
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -108,7 +110,7 @@ fun decodeTask(s: String) = JSONObject(s).let { Resolution(it.getLong("id"),if(i
     }
 }
 
-@Composable fun MeetingEditor(meeting: Meeting,busy: Boolean,dismiss: ()->Unit,save: (Meeting)->Unit,delete: (()->Unit)?=null,feedback: String="",initialStart: Int?=null,allMeetings: List<Meeting> = emptyList(),copied: Boolean=false) {
+@Composable fun MeetingEditor(meeting: Meeting,busy: Boolean,dismiss: ()->Unit,save: (Meeting)->Unit,delete: (()->Unit)?=null,feedback: String="",initialStart: Int?=null,allMeetings: List<Meeting> = emptyList(),copied: Boolean=false,saveScoped: ((Meeting,MeetingScope)->Unit)?=null) {
     var title by rememberSaveable {mutableStateOf(meeting.title)}
     var notes by rememberSaveable {mutableStateOf(meeting.notes)}
     var reserved by rememberSaveable {mutableStateOf(meeting.reserved)}
@@ -130,6 +132,7 @@ fun decodeTask(s: String) = JSONObject(s).let { Resolution(it.getLong("id"),if(i
     var more by rememberSaveable {mutableStateOf(false)}
     var untilPicker by remember {mutableStateOf(false)}
     var showConflicts by remember {mutableStateOf(false)}
+    var chooseScope by rememberSaveable {mutableStateOf(false)}
     var validation by remember {mutableStateOf("")}
     var previous by remember {mutableStateOf(meeting)}
     var incoming by rememberSaveable {mutableStateOf(false)}
@@ -143,10 +146,12 @@ fun decodeTask(s: String) = JSONObject(s).let { Resolution(it.getLong("id"),if(i
         previous=meeting
     }
     val value=meeting.copy(reserved=reserved,title=title,date=day,notes=notes,start=start,end=end,location=location,guests=org.json.JSONArray(guests).strings(),attendees=attendees.split(',').filter{it.isNotBlank()}.distinct(),repeat=repeat,until=if(repeat=="NONE") null else until,alertMinutes=alertMinutes)
-    val conflicts=remember(day,start,end,attendees,repeat,until,meeting.id,allMeetings){MeetingConflicts.find(value,allMeetings)}
+    val conflicts=remember(value,allMeetings){MeetingConflicts.find(value,allMeetings)}
     FullEditor(if(copied) "کپی جلسه" else if(meeting.id==0L) "جلسهٔ تازه" else "ویرایش جلسه",busy,dismiss,{
         if(title.isBlank()) error=true else {
-            runCatching{MeetingSchedule.requireTime(value);MeetingRecurrence.expand(value)}.onSuccess{save(value)}.onFailure{validation=it.message.orEmpty();if(repeat!="NONE") more=true}
+            runCatching{MeetingSchedule.requireTime(value);MeetingRecurrence.expand(value)}.onSuccess{
+                if(meeting.series!=null && saveScoped!=null) chooseScope=true else save(value)
+            }.onFailure{validation=it.message.orEmpty();if(repeat!="NONE") more=true}
         }
     },canSave=!incoming,feedback=listOf(feedback,validation,if(error) "عنوان جلسه را وارد کنید." else "").filter{it.isNotBlank()}.distinct().joinToString("\n"),saveLabel=if(conflicts.isEmpty()) "ذخیره" else "ثبت با تداخل",actions=if(delete==null) emptyList() else listOf(PageAction("حذف جلسه",delete,destructive=true))) {
         if(incoming) IncomingEditorChanges("${meeting.title}\n${Solar.label(LocalDate.ofEpochDay(meeting.date))}\n${meeting.notes}",{
@@ -185,13 +190,54 @@ fun decodeTask(s: String) = JSONObject(s).let { Resolution(it.getLong("id"),if(i
             if(meeting.id==0L) {
                 ChoiceRow(MeetingRecurrence.labels,repeat,"تکرار جلسه"){repeat=it;validation=""}
                 if(repeat!="NONE") {OutlinedButton(onClick={untilPicker=true},modifier=Modifier.fillMaxWidth()){Text("پایان تکرار: ${Solar.label(LocalDate.ofEpochDay(until))}")};Text("هر نوبت، جلسه و مصوبات جداگانه دارد. حداکثر تا یک سال.",style=MaterialTheme.typography.bodySmall)}
-            } else if(meeting.series!=null) Text("ویرایش فقط روی این نوبت جلسه اعمال می‌شود.",style=MaterialTheme.typography.bodySmall)
+            } else if(meeting.series!=null) Text(MeetingRecurrence.labels[meeting.repeat].orEmpty(),style=MaterialTheme.typography.bodySmall)
             VoiceTextField(notes,{notes=it},voiceLabel="یادداشت جلسه",label={Text("یادداشت جلسه")},minLines=3,modifier=Modifier.fillMaxWidth())
         }
     }
     if(picker) SolarPicker(LocalDate.ofEpochDay(day),{picker=false}) {day=it.toEpochDay();validation="";picker=false}
     if(untilPicker) SolarPicker(LocalDate.ofEpochDay(until),{untilPicker=false}) {until=it.toEpochDay();validation="";untilPicker=false}
+    if(chooseScope && saveScoped!=null) {
+        var scope by rememberSaveable {mutableStateOf(MeetingScope.SINGLE)}
+        val affectedConflicts=remember(scope,value,meeting,allMeetings) {
+            val targets=meeting.recurrenceTargets(allMeetings,scope)
+            val ids=targets.map{it.id}.toSet()
+            val otherMeetings=allMeetings.filterNot{it.id in ids}
+            targets.flatMap{target->
+                runCatching{target.applySeriesEdit(meeting,value)}.getOrNull()
+                    ?.let{MeetingConflicts.find(it,otherMeetings)}.orEmpty()
+            }.distinctBy{it.meeting.id}
+        }
+        AlertDialog(
+            onDismissRequest={chooseScope=false},
+            title={Text("ویرایش جلسهٔ تکرارشونده")},
+            text={Column {
+                MeetingScopeOptions(scope,{scope=it})
+                if(affectedConflicts.isNotEmpty())
+                    CountLabel("تداخل زمانی افراد مشترک",affectedConflicts.size,color=MaterialTheme.colorScheme.error)
+            }},
+            confirmButton={TextButton(onClick={chooseScope=false;saveScoped(value,scope)}) {
+                Text(if(affectedConflicts.isEmpty()) "ذخیره" else "ثبت با تداخل")
+            }},
+            dismissButton={TextButton(onClick={chooseScope=false}){Text("انصراف")}},
+        )
+    }
     if(showConflicts) AlertDialog(onDismissRequest={showConflicts=false},title={Text("تداخل‌های زمانی")},text={androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=360.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){items(conflicts.size){index->MeetingConflictText(conflicts[index],users)}}},confirmButton={TextButton(onClick={showConflicts=false}){Text("بستن")}})
+}
+
+@Composable internal fun MeetingScopeOptions(scope: MeetingScope, choose: (MeetingScope)->Unit, enabled: Boolean=true) {
+    Column(Modifier.selectableGroup()) {
+        MeetingScope.entries.forEach { option ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min=48.dp)
+                    .selectable(scope==option,enabled=enabled,role=Role.RadioButton,onClick={choose(option)}),
+                verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(12.dp),
+            ) {
+                RadioButton(scope==option,onClick=null,enabled=enabled)
+                Text(option.label)
+            }
+        }
+    }
 }
 
 @Composable private fun MeetingConflictText(conflict: MeetingConflict,users: List<CompanyUser>) {

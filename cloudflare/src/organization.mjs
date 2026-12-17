@@ -12,19 +12,24 @@ export function normalize(kind,value) {
   if(kind==='task') return {assignee:null,submitted:0,approved:0,approvedBy:null,created:0,extension:null,...value};
   return {...value};
 }
-function validate(op) {
+function validate(op, previous) {
   const p=op.payload, core={...p};
   if(op.kind==='meeting') {
     requireValue(p.creator===undefined || p.creator===null || text(p.creator,200,true));
     delete core.creator;
     requireValue(p.reserved===undefined || typeof p.reserved==='boolean');
     delete core.reserved;
-    requireValue((op.deleted && p.start===null && p.end===null) || (integer(p.start,0,1438) && integer(p.end,p.start+1,1439)),'ساعت پایان باید بعد از شروع و در همان روز باشد.');
+    requireValue(p.cancelled===undefined || typeof p.cancelled==='boolean');
+    requireValue(p.seriesDate===undefined || (p.series!==null && day(p.seriesDate)));
+    const untimed = p.start===null && p.end===null;
+    const legacyUntimed = previous && previous.payload.start==null && previous.payload.end==null;
+    requireValue((untimed && (op.deleted || legacyUntimed)) || (integer(p.start,0,1438) && integer(p.end,p.start+1,1439)),'ساعت پایان باید بعد از شروع و در همان روز باشد.');
     requireValue(text(p.location,2000) && Array.isArray(p.attendees) && p.attendees.length<=200 && p.attendees.every(x=>typeof x==='string' && ID.test(x)) && new Set(p.attendees).size===p.attendees.length);
     requireValue(p.guests===undefined || Array.isArray(p.guests) && p.guests.length<=200 && p.guests.every(n=>text(n,200,true) && contactKey(n).length>0) && new Set(p.guests.map(contactKey)).size===p.guests.length);
     requireValue(['NONE','DAILY','WEEKLY','MONTHLY'].includes(p.repeat) && ref(p.series) && (p.until===null || day(p.until)));
-    requireValue(p.repeat==='NONE' || (p.series!==null && p.until>=p.date && p.until-p.date<=366));
-    for(const k of ['start','end','location','attendees','guests','repeat','until','series']) delete core[k];
+    const scheduledDate = (p.series===previous?.payload.series ? previous?.payload.seriesDate : undefined) ?? p.seriesDate ?? p.date;
+    requireValue(p.repeat==='NONE' || (p.series!==null && p.until>=scheduledDate && p.until-scheduledDate<=366));
+    for(const k of ['start','end','location','attendees','guests','repeat','until','series','seriesDate','cancelled']) delete core[k];
   } else if(op.kind==='task') {
     requireValue(p.created===undefined || integer(p.created));validateExtension(p.extension);delete core.created;delete core.extension;
     requireValue(p.reviewNote==null || text(p.reviewNote,960,true),'متن گزارش یا دلیل بازگشت معتبر نیست.');
@@ -66,8 +71,9 @@ async function validatePeople(env,user,ids) {
   requireValue(rows.results.length===new Set(ids).size,'یکی از حساب‌های انتخاب‌شده غیرفعال است یا در شرکت شما نیست.');
 }
 async function mutate(env,user,op) {
-  validate(op);
+  requireValue(op && typeof op.recordId==='string' && ID.test(op.recordId));
   const previous=await getRecord(env,user.workspace,op.recordId);
+  validate(op,previous);
   // Check current authorization before receipts, stale-version replies, or parent errors.
   if(!admin(user) && (!previous && op.kind!=='followup' || previous && !await visible(env,user,previous))) return {opId:op.id,ok:false,denied:true,record:revoked(op)};
   const fingerprint=await sha(JSON.stringify(op));
@@ -83,6 +89,12 @@ async function mutate(env,user,op) {
   let p={...op.payload};
   if(op.kind==='meeting') p.creator=previous ? previous.payload.creator ?? null : user.name;
   if(op.kind==='meeting' && !Object.hasOwn(p,'reserved')) p.reserved=previous?.payload.reserved ?? false;
+  if(op.kind==='meeting') {
+    if(!Object.hasOwn(p,'cancelled') && previous?.payload.cancelled) p.cancelled=true;
+    if(!p.cancelled) delete p.cancelled;
+    if(p.series===previous?.payload.series && previous?.payload.seriesDate!==undefined)
+      p.seriesDate=previous.payload.seriesDate;
+  }
   if(op.kind==='task') {
     if(!Object.hasOwn(p,'created')) p.created=previous?.payload.created || previous?.changed || 0;
     if(!Object.hasOwn(p,'extension')) p.extension=previous?.payload.extension ?? null;
@@ -240,7 +252,7 @@ async function enqueueBale(env,user,ops,results) {
     if(!s) return;
     const p=result.record.payload, destinations=new Map();
     if(op.kind==='meeting') {
-      if(p.reserved) continue;
+      if(p.reserved || p.cancelled) continue;
       if(s.announce_meetings && s.group_chat_id) destinations.set(s.group_chat_id,baleText(s.meeting_template,{title:p.title,date:baleDate(p.date),time:Number.isInteger(p.start)?`${String(Math.floor(p.start/60)).padStart(2,'0')}:${String(p.start%60).padStart(2,'0')}${Number.isInteger(p.end)?` تا ${String(Math.floor(p.end/60)).padStart(2,'0')}:${String(p.end%60).padStart(2,'0')}`:''}`:'تعیین نشده',location:p.location||'تعیین نشده'}));
       if(s.dm_attendees && p.attendees?.length) {
         const users=await env.DB.prepare(`SELECT id,bale_chat_id FROM users WHERE workspace=? AND active=1 AND bale_chat_id IS NOT NULL AND id IN (${p.attendees.map(()=>'?').join(',')})`).bind(user.workspace,...p.attendees).all();

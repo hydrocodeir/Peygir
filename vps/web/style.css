@@ -1846,6 +1846,32 @@ details > div {
 .event.reserved small {
   color: var(--reservation-ink);
 }
+.legend-cancelled {
+  background: var(--error);
+}
+.month-swipe {
+  touch-action: pan-y;
+}
+.event.cancelled,
+.meeting-card.cancelled,
+.meeting-card.cancelled .meeting-body:hover,
+.untimed .cancelled,
+.cancelled-pill,
+.month-grid button.has-cancelled .badge {
+  background: var(--error-bg);
+  color: var(--error);
+}
+.event.cancelled,
+.meeting-card.cancelled {
+  border-color: var(--error);
+}
+.event.cancelled small {
+  color: var(--error);
+}
+.meeting-scope-options {
+  display: grid;
+  gap: 8px;
+}
 @keyframes spin {
   to {
     transform: rotate(360deg);

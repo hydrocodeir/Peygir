@@ -815,6 +815,58 @@ test("meeting creation validates times, selects accounts, persists and copies pe
   await expect(form.locator(".chip")).toContainText("کاربر 48 احمدی");
   await expect(form.locator("[name=start]")).toHaveValue("06:00");
 });
+test("meeting series edit and delete scopes, cancellation, and month swipe work together", async ({ page }, info) => {
+  const title = "آزمون مجموعهٔ جلسات " + info.project.name;
+  const revised = "نوبت‌های ویرایش‌شده " + info.project.name;
+  await login(page);
+  await openMeetings(page);
+  await page.getByRole("button", { name: "جلسهٔ جدید", exact: true }).click();
+  const dialogs = page.locator("dialog[open]");
+  const form = dialogs.first();
+  await form.locator("[name=title]").fill(title);
+  await form.locator("summary").filter({ hasText: "جزئیات و تکرار جلسه" }).click();
+  await form.locator("[name=repeat]").selectOption("WEEKLY");
+  await form.getByRole("button", { name: "ثبت", exact: true }).click();
+  await expect(dialogs).toHaveCount(0);
+
+  const search = page.locator("[name=meetingQuery]");
+  const results = page.locator(".meeting-search-results");
+  await search.fill(title);
+  await expect(results.locator(".meeting-card")).toHaveCount(5);
+  await results.locator(".meeting-card").nth(1).getByRole("button", { name: "ویرایش" }).click();
+  await form.locator("[name=title]").fill(revised);
+  await form.getByRole("button", { name: "ثبت", exact: true }).click();
+  await dialogs.last().getByRole("radio", { name: "این جلسه و جلسه‌های بعدی", exact: true }).check();
+  await dialogs.last().getByRole("button", { name: "ذخیره", exact: true }).click();
+  await expect(dialogs).toHaveCount(0);
+  await expect(results.locator(".meeting-card")).toHaveCount(1);
+  await search.fill(revised);
+  await expect(results.locator(".meeting-card")).toHaveCount(4);
+  await results.locator(".meeting-body").first().click();
+  await dialogs.last().getByRole("button", { name: "علامت‌گذاری به‌عنوان لغوشده" }).click();
+  await dialogs.last().getByRole("button", { name: "تأیید", exact: true }).click();
+  await expect(results.locator(".meeting-card.cancelled")).toHaveCount(1);
+
+  await results.locator(".meeting-body").nth(1).click();
+  await dialogs.last().getByRole("button", { name: "حذف جلسه", exact: true }).click();
+  await dialogs.last().getByRole("radio", { name: "این جلسه و جلسه‌های بعدی", exact: true }).check();
+  await dialogs.last().getByRole("button", { name: "حذف", exact: true }).click();
+  await expect(results.locator(".meeting-card")).toHaveCount(1);
+
+  await search.clear();
+  await page.getByRole("button", { name: "ماهانه", exact: true }).click();
+  const starting = await page.locator(".date-label").textContent();
+  const grid = page.locator(".month-grid");
+  await grid.locator("button").first().evaluate((cell) => {
+    cell.dispatchEvent(Object.assign(new Event("touchstart", { bubbles: true }), {
+      touches: [{ clientX: 40, clientY: 100 }],
+    }));
+    cell.dispatchEvent(Object.assign(new Event("touchend", { bubbles: true }), {
+      changedTouches: [{ clientX: 230, clientY: 100 }],
+    }));
+  });
+  await expect(page.locator(".date-label")).not.toHaveText(starting);
+});
 test("failed validation does not block other queued edits and remains correctable", async ({
   page,
 }) => {

@@ -296,8 +296,7 @@ function modal(title, { sheet = false, save = null, saveText = "ثبت" } = {}) 
         saveButton.disabled = true;
         error.hidden = true;
         try {
-          await save();
-          close();
+          if ((await save()) !== false) close();
         } catch (e) {
           error.textContent = e.message;
           error.hidden = false;
@@ -834,16 +833,16 @@ function dateNav(review = false) {
     button("امروز", () => move(C.today())),
   );
 }
-function swipe(node, fn) {
+function swipe(node, fn, includeButtons = false) {
   let start;
   node.addEventListener(
     "touchstart",
     (e) => {
-      if (
+      start =
         e.touches.length === 1 &&
-        !e.target.closest("button,input,select,textarea")
-      )
-        start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        (includeButtons || !e.target.closest("button,input,select,textarea"))
+          ? { x: e.touches[0].clientX, y: e.touches[0].clientY }
+          : null;
     },
     { passive: true },
   );
@@ -859,6 +858,7 @@ function swipe(node, fn) {
     },
     { passive: true },
   );
+  node.addEventListener("touchcancel", () => { start = null; });
 }
 function renderMeetings(main) {
   const segment = el(
@@ -977,6 +977,7 @@ function renderMeetings(main) {
       { class: "calendar-legend" },
       el("span", {}, el("i", { class: "legend-confirmed" }), "جلسهٔ قطعی"),
       el("span", {}, el("i", { class: "legend-reserved" }), "رزرو"),
+      el("span", {}, el("i", { class: "legend-cancelled" }), "لغوشده"),
     ),
   );
   agenda.append(...dayRows.map(meetingCard));
@@ -990,22 +991,34 @@ function renderMeetings(main) {
   main.append(layout);
   main = calendar;
   if (state.mode === "month") {
-    const content = el("div", { class: "page-content" });
+    const content = el("div", { class: "page-content month-swipe" });
+    const byDay = new Map();
+    for (const record of meetings()) {
+      const { date } = record.payload;
+      if (!byDay.has(date)) byDay.set(date, []);
+      byDay.get(date).push(record);
+    }
     content.append(
       monthGrid(
         state.day,
         (day) => {
           state.day = day;
           render();
-          if (
-            !meetings().some((r) => r.payload.date === day) &&
-            C.admin(state.profile)
-          )
+          if (!byDay.has(day) && C.admin(state.profile))
             meetingForm(null, day);
         },
-        (day) => meetings().filter((r) => r.payload.date === day).length,
+        (day) => byDay.get(day)?.length || 0,
+        state.day,
+        (day) => byDay.get(day)?.filter((r) => r.payload.cancelled).length || 0,
       ),
     );
+    swipe(content, (step) => {
+      const next = step > 0 ? C.nextMonth(state.day) : C.previousMonth(state.day);
+      const { year } = C.solar(next);
+      if (year < 1200 || year > 1600) return;
+      state.day = next;
+      render();
+    }, true);
     main.append(content);
     return;
   }
@@ -1050,9 +1063,9 @@ function renderMeetings(main) {
         { class: "untimed" },
         untimed.map((r) =>
           button(
-            r.payload.title + " - نیاز به تعیین ساعت",
+            meetingCalendarTitle(r.payload) + " - نیاز به تعیین ساعت",
             () => meetingDetail(r),
-            "tonal",
+            "tonal" + meetingStatusClass(r.payload),
           ),
         ),
       ),
@@ -1103,21 +1116,18 @@ function renderMeetings(main) {
               el(
                 "strong",
                 {},
-                (r.payload.reserved ? "رزرو: " : "") + r.payload.title,
+                meetingCalendarTitle(r.payload),
               ),
               el("small", {}, C.time(start) + " تا " + C.time(end)),
             ],
         () => (dense ? dayMeetingList(dense) : meetingDetail(r)),
         "event" +
-          (dense
-            ? " dense"
-            : r.payload.reserved
-              ? " reserved"
-              : " tone-" + (C.solar(day).day % 3)),
+          (dense ? " dense" + (dense.some((record) => record.payload.cancelled) ? " cancelled" : "")
+            : meetingStatusClass(r.payload) || " tone-" + (C.solar(day).day % 3)),
         {
           "aria-label": dense
             ? C.fa(`${dense.length} جلسه هم‌زمان`)
-            : r.payload.title + " - " + C.time(start) + " تا " + C.time(end),
+            : meetingCalendarTitle(r.payload) + " - " + C.time(start) + " تا " + C.time(end),
         },
       );
       b.style.top = start + "px";
@@ -1158,27 +1168,30 @@ function renderMeetings(main) {
     { passive: true },
   );
 }
+function meetingStatusClass(p) {
+  return p.cancelled ? " cancelled" : p.reserved ? " reserved" : "";
+}
+function meetingCalendarTitle(p) {
+  return (p.cancelled ? "لغوشده: " : p.reserved ? "رزرو: " : "") + p.title;
+}
+function meetingStatusPill(p) {
+  const style = p.cancelled ? "cancelled-pill" : p.reserved ? "reservation-pill" : "confirmed-pill";
+  const label = p.cancelled ? "لغوشده" : p.reserved ? "رزرو جلسه" : "قطعی";
+  return el("span", { class: "status-pill " + style }, label);
+}
 function meetingCard(r) {
   const p = r.payload,
     items = records("task").filter((t) => t.payload.meeting === r.id),
     names = [...(p.attendees || []).map(personName), ...(p.guests || [])];
   return el(
     "article",
-    { class: "meeting-card" + (p.reserved ? " reserved" : "") },
+    { class: "meeting-card" + meetingStatusClass(p) },
     button(
       [
         el(
           "div",
           { class: "card-topline" },
-          el(
-            "span",
-            {
-              class:
-                "status-pill " +
-                (p.reserved ? "reservation-pill" : "confirmed-pill"),
-            },
-            p.reserved ? "رزرو جلسه" : "قطعی",
-          ),
+          meetingStatusPill(p),
           el(
             "span",
             { class: "meeting-time" },
@@ -1576,8 +1589,8 @@ function renderReview(main) {
     needsReview = (r) => manager && needsDecision(r),
     approvals = rows.filter(needsReview),
     urgent = rows.filter((r) => r.payload.status !== "DONE" && r.payload.due <= today && !needsReview(r)),
-    next = meetings().find((r) => r.payload.date > today ||
-      (r.payload.date === today && (r.payload.start ?? -1) >= C.nowMinute()));
+    next = meetings().find((r) => !r.payload.cancelled && (r.payload.date > today ||
+      (r.payload.date === today && (r.payload.start ?? -1) >= C.nowMinute())));
   const agenda = el("div", { class: "today-agenda" },
     section("جلسهٔ بعدی",
       next ? meetingCard(next) : el("p", {}, "جلسه‌ای در برنامهٔ پیش رو نیست"),
@@ -1645,7 +1658,7 @@ function renderReview(main) {
     render();
   });
 }
-function monthGrid(day, onChoose, count = () => 0, selectedDay = state.day) {
+function monthGrid(day, onChoose, count = () => 0, selectedDay = state.day, cancelledCount = () => 0) {
   const first = C.monthStart(day),
     offset = first - C.weekStart(first),
     grid = el("div", { class: "month-grid" }),
@@ -1662,13 +1675,14 @@ function monthGrid(day, onChoose, count = () => 0, selectedDay = state.day) {
   for (let i = 0; i < offset; i++) grid.append(el("span", {}));
   for (let i = 0; i < C.monthDays(day); i++) {
     const d = first + i,
-      n = count(d);
+      n = count(d),
+      cancelled = cancelledCount(d);
     grid.append(
       button(
         [el("span", {}, C.fa(i + 1)), n ? badge(n) : null],
         () => onChoose(d),
-        (d === selectedDay ? "selected " : "") + (n ? "has-events" : ""),
-        { "aria-label": C.label(d) + (n ? C.fa(` - ${n} جلسه`) : "") },
+        (d === selectedDay ? "selected " : "") + (n ? "has-events" : "") + (cancelled ? " has-cancelled" : ""),
+        { "aria-label": C.label(d) + (n ? C.fa(` - ${n} جلسه`) : "") + (cancelled ? C.fa(`، ${cancelled} لغوشده`) : "") },
       ),
     );
   }
@@ -2543,6 +2557,27 @@ function reschedule(r, parent) {
   });
   m.body.append(date.node, field("نوع تغییر", kind), field("علت", reason));
 }
+async function meetingScopePrompt(title, action, text = "") {
+  let scope = null;
+  const options = Object.entries({
+    single: "فقط این جلسه",
+    following: "این جلسه و جلسه‌های بعدی",
+    all: "همهٔ جلسات",
+  }).map(([value, label], index) =>
+    el("label", { class: "switch-label" },
+      input("meetingScope", value, { type: "radio", checked: index === 0 }),
+      label,
+    ),
+  );
+  const m = modal(title, {
+    saveText: action,
+    save: () => { scope = m.body.querySelector('input[name="meetingScope"]:checked').value; },
+  });
+  if (text) m.body.append(el("p", {}, text));
+  m.body.append(el("div", { class: "meeting-scope-options" }, options));
+  await m.done;
+  return scope;
+}
 function meetingDetail(r) {
   const p = r.payload,
     m = modal("جلسه", { sheet: true }),
@@ -2571,15 +2606,7 @@ function meetingDetail(r) {
         ),
         metaItem("users", "شرکت‌کنندگان", C.fa(people.length) + " نفر"),
       ),
-      el(
-        "span",
-        {
-          class:
-            "status-pill " +
-            (p.reserved ? "reservation-pill" : "confirmed-pill"),
-        },
-        p.reserved ? "جلسهٔ رزرو" : "جلسهٔ قطعی",
-      ),
+      meetingStatusPill(p),
     ),
     el(
       "div",
@@ -2592,7 +2619,7 @@ function meetingDetail(r) {
       people.length > 4 ? el("p", {}, people.join(" - ")) : null,
     ),
   );
-  if (link && !p.reserved)
+  if (link && !p.reserved && !p.cancelled)
     m.body.append(el("a", { class: "action-button", href: link, target: "_blank", rel: "noopener noreferrer" }, "ورود به جلسه"));
   if (C.admin(state.profile))
     m.body.append(
@@ -2630,17 +2657,39 @@ function meetingDetail(r) {
       section(
         "مدیریت جلسه",
         button(
+          p.cancelled ? "فعال‌کردن دوبارهٔ جلسه" : "علامت‌گذاری به‌عنوان لغوشده",
+          () => {
+            const title = p.cancelled ? "فعال‌کردن دوبارهٔ جلسه" : "لغو جلسه";
+            const status = modal(title, {
+              saveText: "تأیید",
+              save: async () => {
+                await changeRecord(r, { ...p, cancelled: !p.cancelled });
+                m.close();
+              },
+            });
+            status.body.append(el("p", {}, p.title));
+          },
+          "outline",
+        ),
+        button(
           "حذف جلسه",
           async () => {
-            if (
-              await confirm(
-                "حذف جلسه",
-                "جلسه حذف شود؟ مصوبات آن به‌صورت مستقل باقی می‌مانند.",
-                "حذف",
-              )
-            ) {
-              await saveChanges([{ ...r, deleted: true, base: r }]);
+            const text = "مصوبات جلسات حذف‌شده به‌صورت مستقل باقی می‌مانند.";
+            const scope = p.series
+              ? await meetingScopePrompt("حذف جلسهٔ تکرارشونده", "حذف", text)
+              : await confirm("حذف جلسه", text, "حذف") ? "single" : null;
+            if (!scope) return;
+            try {
+              const rows = meetings();
+              const selected = rows.find((item) => item.id === r.id);
+              if (!selected) throw new Error("جلسه پیدا نشد.");
+              await saveChanges(C.recurrenceTargets(selected, rows, scope).map(
+                (target) => ({ ...target, deleted: true, base: target }),
+              ));
               m.close();
+            } catch (e) {
+              m.error.hidden = false;
+              m.error.textContent = e.message;
             }
           },
           "danger",
@@ -2655,6 +2704,7 @@ function meetingForm(
   copy = false,
 ) {
   const p = record?.payload,
+    editing = !!record && !copy,
     title = input("title", p?.title || "", { maxlength: 500, required: true }),
     reserved = input("reserved", "", {
       type: "checkbox",
@@ -2695,23 +2745,15 @@ function meetingForm(
         WEEKLY: "هر هفته",
         MONTHLY: "هر ماه شمسی",
       },
-      record && !copy ? p.repeat || "NONE" : "NONE",
+      "NONE",
     ),
     until = dateField("پایان تکرار", p?.until ?? day + 30);
-  if (record && !copy) repeat.disabled = true;
   const m = modal(copy ? "کپی جلسه" : record ? "ویرایش جلسه" : "جلسهٔ جدید", {
     sheet: true,
     save: async () => {
       const selected = people.get();
       if (selected.length > 200)
         throw new Error("حداکثر ۲۰۰ شرکت‌کننده انتخاب کنید");
-      if (
-        reserved.checked &&
-        record &&
-        !copy &&
-        tasks().some((t) => t.payload.meeting === record.id)
-      )
-        throw new Error("جلسهٔ دارای مصوبه را نمی‌توان رزرو کرد");
       const payload = {
         reserved: reserved.checked,
         title: title.value.trim(),
@@ -2730,16 +2772,37 @@ function meetingForm(
           ),
         repeat: repeat.value,
         until: repeat.value === "NONE" ? null : until.get(),
-        series:
-          repeat.value === "NONE" ? null : record && !copy ? p.series : uuid(),
+        series: repeat.value === "NONE" ? null : uuid(),
       };
-      const instances =
-          record && !copy ? [payload] : C.meetingInstances(payload),
-        collisions = C.conflicts(
-          record && !copy ? { ...payload, repeat: "NONE" } : payload,
-          meetings(),
-          !copy ? record?.id : null,
-        );
+      const instances = C.meetingInstances(payload);
+      const scope = editing && p.series
+        ? await meetingScopePrompt("ویرایش جلسهٔ تکرارشونده", "ذخیره")
+        : "single";
+      if (!scope) return false;
+      const rows = meetings();
+      let changes, collisions;
+      if (editing) {
+        const current = rows.find((item) => item.id === record.id);
+        if (!current) throw new Error("جلسه پیدا نشد.");
+        if (current.payload.series !== p.series) throw new Error("گروه تکرار جلسه تغییر کرده است. فرم را دوباره باز کنید.");
+        const targets = C.recurrenceTargets(current, rows, scope);
+        const ids = new Set(targets.map((target) => target.id));
+        const otherMeetings = rows.filter((item) => !ids.has(item.id));
+        changes = targets.map((target) => {
+          const base = target.id === record.id ? record : target;
+          return { ...target, base, payload: C.applySeriesEdit(base.payload, p, payload) };
+        });
+        const reservations = new Set(changes.filter((change) => change.payload.reserved).map((change) => change.id));
+        if (tasks().some((task) => reservations.has(task.payload.meeting)))
+          throw new Error("جلسهٔ دارای مصوبه را نمی‌توان رزرو کرد");
+        collisions = [...new Map(changes.flatMap((change) =>
+          C.conflicts({ ...change.payload, repeat: "NONE" }, otherMeetings).map((item) => [item.id, item]),
+        )).values()];
+        changes = changes.filter((change) => JSON.stringify(change.payload) !== JSON.stringify(change.base.payload));
+      } else {
+        changes = instances.map((instance) => ({ id: uuid(), kind: "meeting", payload: instance }));
+        collisions = C.conflicts(payload, rows);
+      }
       if (
         collisions.length &&
         !(await confirm(
@@ -2753,15 +2816,8 @@ function meetingForm(
           "ثبت با وجود تداخل",
         ))
       )
-        throw new Error("زمان یا شرکت‌کنندگان را اصلاح کنید");
-      await saveChanges(
-        instances.map((x, i) => ({
-          id: record && !copy && i === 0 ? record.id : uuid(),
-          kind: "meeting",
-          payload: x,
-          base: record && !copy && i === 0 ? record : null,
-        })),
-      );
+        return false;
+      if (changes.length) await saveChanges(changes);
     },
   });
   m.body.classList.add("editor-form");
@@ -2781,15 +2837,8 @@ function meetingForm(
       !!p && !copy,
       field("محل جلسه", location),
       field("یادداشت", notes),
-      field("تکرار", repeat),
-      until.node,
-      record && !copy
-        ? el(
-            "p",
-            { class: "help" },
-            "ویرایش فقط روی همین نوبت جلسه اعمال می‌شود.",
-          )
-        : null,
+      editing ? null : field("تکرار", repeat),
+      editing ? null : until.node,
     ),
   );
 }

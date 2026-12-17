@@ -308,7 +308,33 @@ export function meetingInstances(p) {
   }
   return records;
 }
+export function recurrenceTargets(selected, meetings, scope) {
+  const { series, date, seriesDate } = selected.payload;
+  if (!series || scope === "single") return [selected];
+  return meetings.filter(({ payload }) =>
+    payload.series === series &&
+    (scope === "all" || (payload.seriesDate ?? payload.date) >= (seriesDate ?? date)),
+  );
+}
+export function applySeriesEdit(payload, original, draft) {
+  const date = payload.date + draft.date - original.date;
+  const solarDate = solar(date);
+  if (solarDate.year < 1200 || solarDate.year > 1600)
+    throw new Error("تاریخ جدید یکی از جلسات خارج از بازهٔ تقویم است.");
+  const updated = { ...payload, date };
+  if (payload.series && date !== payload.date)
+    updated.seriesDate = payload.seriesDate ?? payload.date;
+  for (const key of ["title", "notes", "location", "attendees", "guests", "reserved"]) {
+    if (JSON.stringify(draft[key]) !== JSON.stringify(original[key])) updated[key] = draft[key];
+  }
+  if (draft.start !== original.start || draft.end !== original.end) {
+    updated.start = draft.start;
+    updated.end = draft.end;
+  }
+  return updated;
+}
 export function conflicts(p, meetings, exclude = null) {
+  if (p.cancelled) return [];
   const people = new Set([
     ...(p.attendees || []),
     ...(p.guests || []).map(personKey),
@@ -317,7 +343,7 @@ export function conflicts(p, meetings, exclude = null) {
   return meetings.filter(
     (r) =>
       r.id !== exclude &&
-      !r.deleted &&
+      !r.deleted && !r.payload.cancelled &&
       instances.some(
         (x) =>
           x.date === r.payload.date &&

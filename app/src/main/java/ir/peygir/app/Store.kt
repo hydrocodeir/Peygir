@@ -5,7 +5,7 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(context.applicationContext, name, null, 11) {
+class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(context.applicationContext, name, null, 12) {
     internal val profileId=Accounts.id(context)
     private val appContext=Accounts.context(context).applicationContext
     internal fun isVisible()=profileId==Accounts.active(appContext) || profileId.isEmpty() && Accounts.active(appContext) in listOf("",Accounts.LEGACY)
@@ -29,6 +29,7 @@ class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(con
         DeadlineProgress.create(db)
         MeetingCreator.create(db)
         createTaskReview(db)
+        createMeetingManagement(db)
     }
     private fun createHistory(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE due_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,old_due INTEGER NOT NULL,new_due INTEGER NOT NULL,changed_at INTEGER NOT NULL,kind TEXT NOT NULL,reason TEXT NOT NULL)")
@@ -46,7 +47,14 @@ class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(con
         createHistory(db)
         val hasDraft=db.rawQuery("PRAGMA table_info(recordings)",null).use{c->var found=false;while(c.moveToNext()) if(c.getString(1)=="draft_session") found=true;found}
         if(!hasDraft) db.execSQL("ALTER TABLE recordings ADD COLUMN draft_session TEXT NOT NULL DEFAULT ''")
-    };if(old<3) createFollowUps(db);if(old<4) createBacklog(db);if(old<5) SharedStore.create(db);if(old<7) Organization.create(db);if(old<8) MeetingAlerts.create(db);if(old<9) DeadlineProgress.create(db);if(old<10) MeetingCreator.create(db);if(old<11) createTaskReview(db)}
+    };if(old<3) createFollowUps(db);if(old<4) createBacklog(db);if(old<5) SharedStore.create(db);if(old<7) Organization.create(db);if(old<8) MeetingAlerts.create(db);if(old<9) DeadlineProgress.create(db);if(old<10) MeetingCreator.create(db);if(old<11) createTaskReview(db);if(old<12) createMeetingManagement(db)}
+    private fun createMeetingManagement(db: SQLiteDatabase) {
+        val columns = db.rawQuery("PRAGMA table_info(meetings)",null).use { rows ->
+            buildSet { while(rows.moveToNext()) add(rows.getString(1)) }
+        }
+        if("cancelled" !in columns) db.execSQL("ALTER TABLE meetings ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0")
+        if("series_date" !in columns) db.execSQL("ALTER TABLE meetings ADD COLUMN series_date INTEGER")
+    }
     private fun createTaskReview(db: SQLiteDatabase) {
         val hasNote=db.rawQuery("PRAGMA table_info(tasks)",null).use{rows->
             generateSequence {if(rows.moveToNext()) rows.getString(1) else null}.any{it=="review_note"}
@@ -86,13 +94,57 @@ class Store(context: Context, name: String = "peygir.db") : SQLiteOpenHelper(con
             Organization.rememberContacts(db,m.guests);db.setTransactionSuccessful();return id
         } finally {db.endTransaction()}
     }
-    @Synchronized fun saveMeetingSeries(m: Meeting): Long {
+    @Synchronized fun saveMeetingSeries(m: Meeting, scope: MeetingScope = MeetingScope.SINGLE, original: Meeting? = null): Long {
         val db=writableDatabase;db.beginTransaction()
-        try {var first=0L;MeetingRecurrence.expand(m).forEach{val id=saveMeeting(it);if(first==0L) first=id};db.setTransactionSuccessful();return first} finally {db.endTransaction()}
+        try {
+            val id = if (m.id == 0L) {
+                MeetingRecurrence.expand(m).map(::saveMeeting).first()
+            } else {
+                val meetings = readSeries(db, m.id)
+                val selected = meetings.first { it.id == m.id }
+                check(original == null || selected.series == original.series) {"گروه تکرار جلسه تغییر کرده است. فرم را دوباره باز کنید."}
+                selected.recurrenceTargets(meetings, scope).forEach {
+                    val updated = it.applySeriesEdit(original ?: selected, m)
+                    if (updated != it) saveMeeting(updated)
+                }
+                m.id
+            }
+            db.setTransactionSuccessful()
+            return id
+        } finally {db.endTransaction()}
     }
-    @Synchronized fun deleteMeeting(id: Long) {
+    @Synchronized fun deleteMeeting(id: Long, scope: MeetingScope = MeetingScope.SINGLE) {
         require(id>0)
-        check(writableDatabase.delete("meetings","id=?",arrayOf(id.toString()))==1) {"جلسه پیدا نشد."}
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val meetings = readSeries(db, id)
+            meetings.first { it.id == id }.recurrenceTargets(meetings, scope).forEach {
+                db.delete("meetings", "id=?", arrayOf(it.id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
+    }
+    @Synchronized fun cancelMeeting(id: Long, cancelled: Boolean) {
+        val values = ContentValues().apply { put("cancelled", if (cancelled) 1 else 0) }
+        check(writableDatabase.update("meetings", values, "id=?", arrayOf(id.toString())) == 1) {"جلسه پیدا نشد."}
+    }
+    private fun readSeries(db: SQLiteDatabase, id: Long): List<Meeting> {
+        val alerts = MeetingAlerts.overrides(db)
+        val meetings = db.rawQuery(
+            "SELECT * FROM meetings WHERE id=? OR series=(SELECT series FROM meetings WHERE id=?)",
+            arrayOf(id.toString(), id.toString()),
+        ).use { rows ->
+            buildList {
+                while (rows.moveToNext()) {
+                    val meetingId = rows.getLong(0)
+                    add(Meeting(meetingId, rows.getString(1), rows.getLong(2), rows.getString(3))
+                        .withOrganization(rows).copy(alertMinutes = alerts[meetingId]))
+                }
+            }
+        }
+        check(meetings.any { it.id == id }) {"جلسه پیدا نشد."}
+        return meetings
     }
     @Synchronized fun saveTask(t: Resolution, reminders: List<Long>, changeKind: DueChangeKind = DueChangeKind.EDIT, reason: String = "", draftSession: String? = null, consumedRecording: Long? = null): Long {
         require(t.title.isNotBlank() && t.owner.isNotBlank())
