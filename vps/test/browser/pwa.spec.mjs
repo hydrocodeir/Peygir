@@ -824,6 +824,8 @@ test("meeting series edit and delete scopes, cancellation, and month swipe work 
   const dialogs = page.locator("dialog[open]");
   const form = dialogs.first();
   await form.locator("[name=title]").fill(title);
+  await form.locator("[name=start]").fill("07:20");
+  await form.locator("[name=end]").fill("07:40");
   await form.locator("summary").filter({ hasText: "جزئیات و تکرار جلسه" }).click();
   await form.locator("[name=repeat]").selectOption("WEEKLY");
   await form.getByRole("button", { name: "ثبت", exact: true }).click();
@@ -852,6 +854,15 @@ test("meeting series edit and delete scopes, cancellation, and month swipe work 
   await dialogs.last().getByRole("radio", { name: "این جلسه و جلسه‌های بعدی", exact: true }).check();
   await dialogs.last().getByRole("button", { name: "حذف", exact: true }).click();
   await expect(results.locator(".meeting-card")).toHaveCount(1);
+
+  await results.locator(".meeting-body").click();
+  await dialogs.last().getByRole("button", { name: "حذف جلسه", exact: true }).click();
+  await dialogs.last().getByRole("radio", { name: "همهٔ جلسات", exact: true }).check();
+  await dialogs.last().getByRole("button", { name: "حذف", exact: true }).click();
+  await expect(dialogs).toHaveCount(0);
+  await expect.poll(async () => (await data(page))[0].drafts.length).toBe(0);
+  const remaining = (await data(page))[0].records;
+  expect(remaining.some((item) => [title, revised].includes(item.payload.title))).toBe(false);
 
   await search.clear();
   await page.getByRole("button", { name: "ماهانه", exact: true }).click();
