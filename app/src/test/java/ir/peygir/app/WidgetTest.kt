@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.text.TextUtils
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ListView
@@ -90,6 +91,27 @@ class WidgetTest {
         list.performItemClick(list.getChildAt(0),0,list.adapter.getItemId(0))
         val empty=shadowOf(context as Application).nextStartedActivity
         assertEquals(0L,empty.getLongExtra("meeting_id",0));assertEquals(day,WidgetLaunch.from(empty)!!.day)
+    }
+    @Test fun compactMeetingWidgetShowsLongLocationBesideTimeWithoutGrowing() {
+        val day=LocalDate.now().toEpochDay()
+        val address="طبقهٔ دوم، ساختمان مرکزی، سالن جلسات معاونت ".repeat(4).trim()
+        val meeting=Meeting(id=18,title="جلسه",date=day,start=480,end=540)
+        fun meetingRow(m: Meeting): View {
+            val root=host(Snapshot(meetings=listOf(m)),true,width=220)
+            return root.findViewById<ListView>(R.id.widget_list).getChildAt(0)
+        }
+        val noLocation=meetingRow(meeting)
+        val located=meetingRow(meeting.copy(location=address))
+        val location=located.findViewById<TextView>(R.id.widget_row_location)
+        assertEquals(View.GONE,noLocation.findViewById<View>(R.id.widget_row_location).visibility)
+        assertEquals(View.VISIBLE,location.visibility)
+        assertEquals(address,location.text.toString())
+        assertEquals(1,location.lineCount)
+        assertTrue(location.width>0)
+        assertEquals(TextUtils.TruncateAt.END,location.ellipsize)
+        assertEquals(noLocation.height,located.height)
+        assertEquals("۰۸:۰۰ تا ۰۹:۰۰",located.findViewById<TextView>(R.id.widget_row_detail).text.toString())
+        assertTrue(located.findViewById<View>(R.id.widget_row).contentDescription.toString().contains(address))
     }
     @Test fun taskCollectionUsesSameLayoutAndKeepsOwnerStatusAndTaskRoute() {
         val day=LocalDate.now().toEpochDay()

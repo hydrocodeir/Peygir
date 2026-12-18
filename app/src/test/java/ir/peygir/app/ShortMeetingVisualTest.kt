@@ -34,6 +34,27 @@ class ShortMeetingVisualTest {
         RuntimeEnvironment.getApplication().getSharedPreferences("company_profiles",0).edit().clear().commit()
         OrgAccess.set(RuntimeEnvironment.getApplication(),null)
     }
+    @Test fun shortMeetingShowsLongLocationOnTheTitleLine() {
+        val address="ساختمان مرکزی، سالن جلسات طبقهٔ دوم ".repeat(5).trim()
+        val meeting=Meeting(id=1,title="هماهنگی",date=day,start=690,end=695,location=address)
+        val data=Snapshot(meetings=listOf(meeting,meeting.copy(id=2,start=710,end=715,location="")))
+        compose.setContent {
+            val current=LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(current.density,1.5f)) {
+                PeygirTheme("light"){Surface(Modifier.fillMaxSize()) {
+                    MeetingCalendarScreen(data,{},{},initialDay=day,initialMode="DAY",clock={LocalDate.ofEpochDay(day).atTime(11,30)})
+                }}
+            }
+        }
+        val card=compose.onNodeWithTag("meeting_card_1").fetchSemanticsNode().boundsInRoot
+        val other=compose.onNodeWithTag("meeting_card_2").fetchSemanticsNode().boundsInRoot
+        val location=compose.onNodeWithTag("meeting_location_1",useUnmergedTree=true).assertTextEquals("· $address")
+        val bounds=location.fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.width>0 && bounds.height>0)
+        assertTrue(bounds.top>=card.top && bounds.bottom<=card.bottom+1)
+        assertEquals(other.height,card.height,1f)
+        compose.onNodeWithTag("meeting_location_2",useUnmergedTree=true).assertDoesNotExist()
+    }
     @Test fun shortTitlesFitAtLargeFontInDayAndWeekAndCreatorIsVisibleInDetails() {
         val data=Snapshot(meetings=listOf(
             Meeting(id=1,title="جلسه تأمین آب استان",date=day,start=600,end=690,creator="علی احمدی"),

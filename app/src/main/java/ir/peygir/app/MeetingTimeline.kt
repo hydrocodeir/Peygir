@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +40,19 @@ import java.time.LocalDateTime
     val measure=rememberTextMeasurer()
     val height=measure.measure("آب؛ نمونهٔ جلسه",style=calendarTitleStyle(weekly),maxLines=1,softWrap=false).size.height
     return with(LocalDensity.current){height.toDp()}
+}
+
+@Composable private fun CalendarMeetingHeadline(m: Meeting,style: TextStyle,maxLines: Int,showLocation: Boolean,modifier: Modifier=Modifier) {
+    val location=m.location.trim()
+    if(!showLocation || location.isEmpty()) {
+        Text(m.calendarTitle,modifier.fillMaxWidth().testTag("meeting_title_${m.id}"),style=style,maxLines=maxLines,overflow=TextOverflow.Ellipsis)
+        return
+    }
+    Row(modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        Text(m.calendarTitle,Modifier.weight(3f).alignByBaseline().testTag("meeting_title_${m.id}"),style=style,maxLines=maxLines,overflow=TextOverflow.Ellipsis)
+        Text("· $location",Modifier.weight(2f).alignByBaseline().testTag("meeting_location_${m.id}"),
+            fontSize=12.sp,lineHeight=16.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+    }
 }
 
 data class MeetingPlacement(val meeting: Meeting,val lane: Int,val lanes: Int,val start: Int=meeting.start!!,val end: Int=meeting.end!!)
@@ -154,7 +168,11 @@ object MeetingTimeline {
                     val scheme=MaterialTheme.colorScheme
                     val (background,ink)=(records.firstOrNull{it.cancelled} ?: records.first()).calendarColors(scheme.secondaryContainer,scheme.onSecondaryContainer)
                     Surface(onClick={if(records.size==1) open(records.first().id) else show=day},shape=RoundedCornerShape(6.dp),color=background,contentColor=ink) {
-                        if(records.size==1) Text(records.first().calendarTitle,Modifier.padding(4.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=10.sp,lineHeight=14.sp)
+                        if(records.size==1) {
+                            val meeting=records.first()
+                            if(days.size==1) CalendarMeetingHeadline(meeting,calendarTitleStyle(false),1,true,Modifier.padding(4.dp))
+                            else Text(meeting.calendarTitle,Modifier.padding(4.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=10.sp,lineHeight=14.sp)
+                        }
                         else Box(Modifier.padding(4.dp),contentAlignment=Alignment.Center){CountBadge(records.size,"جلسات بدون ساعت")}
                     }
                 }
@@ -194,13 +212,14 @@ object MeetingTimeline {
             val palette=listOf(scheme.primaryContainer to scheme.onPrimaryContainer,scheme.secondaryContainer to scheme.onSecondaryContainer,scheme.tertiaryContainer to scheme.onTertiaryContainer)
             val (background,textColor)=palette[(m.id%palette.size).toInt().coerceAtLeast(0)]
             val (color,ink)=m.calendarColors(background,textColor)
+            val description=listOf(m.calendarTitle,Solar.label(LocalDate.ofEpochDay(day)),m.clockLabel(),m.location.trim().takeUnless{weekly}.orEmpty()).filter{it.isNotEmpty()}.joinToString("، ")
             Surface(onClick={open(m.id)},shape=RoundedCornerShape(if(weekly) 5.dp else 10.dp),color=color,contentColor=ink,
-                modifier=Modifier.offset(x=column*placement.lane,y=hourHeight*(start/60f)).width(column).height(height).padding(1.dp).testTag("meeting_card_${m.id}").semantics{contentDescription="${m.calendarTitle}، ${Solar.label(LocalDate.ofEpochDay(day))}، ${m.clockLabel()}"}) {
+                modifier=Modifier.offset(x=column*placement.lane,y=hourHeight*(start/60f)).width(column).height(height).padding(1.dp).testTag("meeting_card_${m.id}").semantics{contentDescription=description}) {
                 val line=titleLine
                 val compact=height<line*2+16.dp
                 Column(Modifier.fillMaxSize().padding(horizontal=if(weekly) 3.dp else 8.dp,vertical=if(compact) 1.dp else 6.dp),verticalArrangement=if(compact) Arrangement.Center else Arrangement.Top) {
-                    Text(m.calendarTitle,style=titleStyle,maxLines=if(compact) 1 else ((height.value-14)/line.value).toInt().coerceIn(1,if(weekly) 6 else 3),overflow=TextOverflow.Ellipsis,modifier=Modifier.fillMaxWidth().testTag("meeting_title_${m.id}"))
-                    if(!weekly && height>100.dp && m.location.isNotBlank()) Text(m.location,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    val titleLines=if(compact) 1 else ((height.value-14)/line.value).toInt().coerceIn(1,if(weekly) 6 else 3)
+                    CalendarMeetingHeadline(m,titleStyle,titleLines,showLocation=!weekly)
                     if(expanded && height>160.dp) {
                         if(weekly && m.location.isNotBlank()) Text(m.location,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                         if(m.notes.isNotBlank()) Text(m.notes,fontSize=if(weekly) 10.sp else 12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -226,7 +245,11 @@ object MeetingTimeline {
     show?.let {group->AlertDialog(onDismissRequest={show=null},title={Text(Solar.label(LocalDate.ofEpochDay(day)))},text={
         LazyColumn(Modifier.heightIn(max=420.dp).testTag("dense_meeting_list"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             items(group.meetings,key={it.id}) {m->OutlinedCard(onClick={show=null;open(m.id)},modifier=Modifier.fillMaxWidth().testTag("dense_meeting_${m.id}")) {
-                Column(Modifier.padding(12.dp)) {Text(m.calendarTitle,style=MaterialTheme.typography.titleSmall,color=if(m.cancelled) scheme.error else LocalContentColor.current);Text(m.clockLabel(),style=MaterialTheme.typography.bodySmall)}
+                Column(Modifier.padding(12.dp)) {
+                    Text(m.calendarTitle,style=MaterialTheme.typography.titleSmall,color=if(m.cancelled) scheme.error else LocalContentColor.current)
+                    val detail=listOf(m.clockLabel(),m.location.trim()).filter{it.isNotEmpty()}.joinToString(" · ")
+                    Text(detail,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
             }}
         }
     },confirmButton={TextButton(onClick={show=null}){Text("بستن")}})}

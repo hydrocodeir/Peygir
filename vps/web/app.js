@@ -1061,13 +1061,15 @@ function renderMeetings(main) {
       el(
         "div",
         { class: "untimed" },
-        untimed.map((r) =>
-          button(
-            meetingCalendarTitle(r.payload) + " - نیاز به تعیین ساعت",
+        untimed.map((r) => {
+          const location = days.length === 1 ? r.payload.location?.trim() : "";
+          const title = meetingCalendarTitle(r.payload) + " - نیاز به تعیین ساعت";
+          return button(
+            location ? title + " · " + location : title,
             () => meetingDetail(r),
-            "tonal" + meetingStatusClass(r.payload),
-          ),
-        ),
+            "tonal" + meetingStatusClass(r.payload) + (location ? " untimed-with-location" : ""),
+          );
+        }),
       ),
     );
   const scroller = el("div", {
@@ -1108,30 +1110,35 @@ function renderMeetings(main) {
       const dense = entry.dense,
         r = entry.record,
         start = dense ? entry.start : r.payload.start,
-        end = dense ? entry.end : r.payload.end;
+        end = dense ? entry.end : r.payload.end,
+        height = Math.max(22, end - start - 2),
+        location = !dense && days.length === 1 ? r.payload.location?.trim() : "";
+      const title = dense ? "" : meetingCalendarTitle(r.payload);
+      const time = C.time(start) + " تا " + C.time(end);
       const b = button(
         dense
           ? [el("span", {}, "جلسات هم‌زمان"), badge(dense.length)]
           : [
-              el(
-                "strong",
-                {},
-                meetingCalendarTitle(r.payload),
-              ),
-              el("small", {}, C.time(start) + " تا " + C.time(end)),
+              location
+                ? el("span", { class: "event-heading" },
+                    el("strong", {}, title),
+                    el("span", { class: "event-location", dir: "auto", title: location }, location))
+                : el("strong", {}, title),
+              el("small", {}, time),
             ],
         () => (dense ? dayMeetingList(dense) : meetingDetail(r)),
         "event" +
           (dense ? " dense" + (dense.some((record) => record.payload.cancelled) ? " cancelled" : "")
-            : meetingStatusClass(r.payload) || " tone-" + (C.solar(day).day % 3)),
+            : meetingStatusClass(r.payload) || " tone-" + (C.solar(day).day % 3)) +
+          (location && height < 46 ? " event-compact" : ""),
         {
           "aria-label": dense
             ? C.fa(`${dense.length} جلسه هم‌زمان`)
-            : meetingCalendarTitle(r.payload) + " - " + C.time(start) + " تا " + C.time(end),
+            : title + " - " + time + (location ? "، " + location : ""),
         },
       );
       b.style.top = start + "px";
-      b.style.height = Math.max(22, end - start - 2) + "px";
+      b.style.height = height + "px";
       b.style.insetInlineStart =
         (dense ? 0 : (entry.lane * 100) / entry.lanes) + "%";
       b.style.width = (dense ? 100 : 100 / entry.lanes) + "%";
@@ -1182,7 +1189,8 @@ function meetingStatusPill(p) {
 function meetingCard(r) {
   const p = r.payload,
     items = records("task").filter((t) => t.payload.meeting === r.id),
-    names = [...(p.attendees || []).map(personName), ...(p.guests || [])];
+    names = [...(p.attendees || []).map(personName), ...(p.guests || [])],
+    location = p.location?.trim();
   return el(
     "article",
     { class: "meeting-card" + meetingStatusClass(p) },
@@ -1200,8 +1208,9 @@ function meetingCard(r) {
         ),
         el("strong", { class: "meeting-title" }, p.title),
         el("small", { class: "meeting-date" }, C.label(p.date)),
-        p.location
-          ? el("span", { class: "inline-meta" }, icon("location"), p.location)
+        location
+          ? el("span", { class: "inline-meta meeting-location" },
+              icon("location"), el("span", { dir: "auto", title: location }, location))
           : null,
         names.length
           ? el(

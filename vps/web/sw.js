@@ -1,4 +1,4 @@
-const CACHE = "peygir-shell-bale-agenda";
+const CACHE = "peygir-shell-meeting-location";
 const SHELL = [
   "/app/",
   "/app/index.html",

@@ -770,6 +770,36 @@ main {
   color: inherit;
   opacity: 0.8;
 }
+.event-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  line-height: 1.35;
+}
+.event-heading strong,
+.event-location {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.event-heading strong {
+  flex: 3 1 0;
+  line-height: inherit;
+}
+.event-location {
+  flex: 2 1 0;
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid currentColor;
+  font-size: 11px;
+}
+.event-compact {
+  padding-block: 1px;
+}
+.event-compact small {
+  display: none;
+}
 .event:hover {
   background: var(--tonal);
   filter: brightness(0.97);
@@ -815,6 +845,13 @@ main {
 }
 .untimed button {
   font-size: 12px;
+}
+.untimed-with-location {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .month {
   padding: 12px;
@@ -1024,6 +1061,14 @@ main {
 .inline-meta .icon-art {
   width: 15px;
   height: 15px;
+}
+.meeting-location .icon-art {
+  flex: none;
+}
+.meeting-location span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .task-status {
   font-size: 12px;
