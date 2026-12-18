@@ -33,4 +33,17 @@ class MeetingTimelineTest {
         assertTrue(placed.all{it.end-it.start>=15 && it.start>=0 && it.end<=1440})
         assertEquals(meetings,placed.map{it.meeting})
     }
+    @Test fun aLocationCaptionOnlyExpandsItsOwnSlotAndKeepsLateCardsSeparate() {
+        val plain=Meeting(id=1,start=1412,end=1417)
+        val located=Meeting(id=2,start=1435,end=1439,location="اتاق جلسه")
+        val placed=MeetingTimeline.place(listOf(plain,located),15,30)
+        val caption=placed.first()
+        val brief=placed.last()
+        assertEquals(located,caption.meeting)
+        assertEquals(1410,caption.start)
+        assertEquals(1440,caption.end)
+        assertEquals(plain,brief.meeting)
+        assertEquals(15,brief.end-brief.start)
+        assertNotEquals(caption.lane,brief.lane)
+    }
 }

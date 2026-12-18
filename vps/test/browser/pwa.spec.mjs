@@ -922,7 +922,7 @@ test("meeting creation validates times, selects accounts, persists and copies pe
   await expect(form.locator(".chip")).toContainText("کاربر 48 احمدی");
   await expect(form.locator("[name=start]")).toHaveValue("06:00");
 });
-test("daily calendar fits a long meeting location inside a short card", async ({ page }, info) => {
+test("daily calendar fits a long meeting location below the title of a short card", async ({ page }, info) => {
   const title = "آزمون محل جلسه " + info.project.name;
   const location = "ساختمان مرکزی، سالن جلسات طبقهٔ دوم ".repeat(4).trim();
   await login(page);
@@ -940,14 +940,18 @@ test("daily calendar fits a long meeting location inside a short card", async ({
   const place = card.locator(".event-location");
   await expect(place).toHaveText(location);
   expect(await place.evaluate((node) => {
-    const card = node.closest(".event").getBoundingClientRect();
+    const event = node.closest(".event");
+    const card = event.getBoundingClientRect();
+    const title = event.querySelector("strong");
     const text = node.getBoundingClientRect();
     return {
       height: card.height,
       fits: text.height > 0 && text.top >= card.top && text.bottom <= card.bottom,
+      belowTitle: text.top >= title.getBoundingClientRect().bottom - 1,
+      smaller: parseFloat(getComputedStyle(node).fontSize) < parseFloat(getComputedStyle(title).fontSize),
       truncates: node.scrollWidth > node.clientWidth,
     };
-  })).toEqual({ height: 22, fits: true, truncates: true });
+  })).toEqual({ height: 36, fits: true, belowTitle: true, smaller: true, truncates: true });
   await card.click();
   await expect(page.locator("dialog[open]").last().getByText(location, { exact: true })).toBeVisible();
 });

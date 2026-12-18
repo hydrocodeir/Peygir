@@ -87,6 +87,17 @@ test("recurrence edit scopes follow the original order of moved occurrences", ()
   const updated = C.applySeriesEdit(rows[2].payload, rows[1].payload, { ...rows[1].payload, title: "عنوان تازه" });
   assert.deepEqual(updated, { ...rows[2].payload, title: "عنوان تازه" });
 });
+test("short daily cards reserve a second line without covering adjacent meetings", () => {
+  const plain = { id: "plain", payload: { start: 1410, end: 1415 } };
+  const located = { id: "located", payload: { start: 1435, end: 1439, location: "اتاق" } };
+  const [caption, brief] = C.displayGroups([plain, located], 3, (r) => r.payload.location ? 38 : 24);
+  assert.equal(caption.record, located);
+  assert.equal(caption.end, 1440);
+  assert.equal(caption.end - caption.start, 38);
+  assert.equal(brief.record, plain);
+  assert.equal(brief.end - brief.start, 24);
+  assert.notEqual(caption.lane, brief.lane);
+});
 test("dense events stay selectable and suggestions search both first and family names across 50 people", () => {
   const rows = Array.from({ length: 8 }, (_, i) => ({
     id: String(i),

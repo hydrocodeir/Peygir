@@ -185,10 +185,11 @@ internal fun meetingSearch(meeting: Meeting,users: List<CompanyUser>,query: Stri
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 Text(m.calendarTitle,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
                 val location=m.location.trim()
+                if(location.isNotEmpty() && (!showDate || expanded))
+                    Text(location,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(showDate) Text("${Solar.label(LocalDate.ofEpochDay(m.date))} - ${m.clockLabel()}",style=MaterialTheme.typography.bodySmall)
-                else Text(listOf(m.clockLabel(),location).filter{it.isNotEmpty()}.joinToString(" · "),style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                else Text(m.clockLabel(),style=MaterialTheme.typography.bodySmall)
                 if(expanded) {
-                    if(showDate && location.isNotEmpty()) Text(location,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                     val names=(users.filter{it.id in m.attendees}.map{it.name}+m.guests).joinToString("، ")
                     if(names.isNotBlank()) Text(names,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                     if(m.notes.isNotBlank()) Text(m.notes,style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)

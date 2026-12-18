@@ -36,22 +36,19 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 @Composable private fun calendarTitleStyle(weekly: Boolean)=MaterialTheme.typography.bodyLarge.copy(fontSize=if(weekly) 11.sp else 15.sp,lineHeight=if(weekly) 16.sp else 22.sp,fontWeight=FontWeight.Medium)
-@Composable private fun calendarTitleHeight(weekly: Boolean): androidx.compose.ui.unit.Dp {
+@Composable private fun calendarLocationStyle()=MaterialTheme.typography.bodySmall.copy(fontSize=11.sp,lineHeight=14.sp)
+@Composable private fun calendarLineHeight(style: TextStyle): androidx.compose.ui.unit.Dp {
     val measure=rememberTextMeasurer()
-    val height=measure.measure("آب؛ نمونهٔ جلسه",style=calendarTitleStyle(weekly),maxLines=1,softWrap=false).size.height
+    val height=measure.measure("آب؛ نمونهٔ جلسه",style=style,maxLines=1,softWrap=false).size.height
     return with(LocalDensity.current){height.toDp()}
 }
 
 @Composable private fun CalendarMeetingHeadline(m: Meeting,style: TextStyle,maxLines: Int,showLocation: Boolean,modifier: Modifier=Modifier) {
     val location=m.location.trim()
-    if(!showLocation || location.isEmpty()) {
-        Text(m.calendarTitle,modifier.fillMaxWidth().testTag("meeting_title_${m.id}"),style=style,maxLines=maxLines,overflow=TextOverflow.Ellipsis)
-        return
-    }
-    Row(modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-        Text(m.calendarTitle,Modifier.weight(3f).alignByBaseline().testTag("meeting_title_${m.id}"),style=style,maxLines=maxLines,overflow=TextOverflow.Ellipsis)
-        Text("· $location",Modifier.weight(2f).alignByBaseline().testTag("meeting_location_${m.id}"),
-            fontSize=12.sp,lineHeight=16.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+    Column(modifier.fillMaxWidth()) {
+        Text(m.calendarTitle,Modifier.fillMaxWidth().testTag("meeting_title_${m.id}"),style=style,maxLines=maxLines,overflow=TextOverflow.Ellipsis)
+        if(showLocation && location.isNotEmpty())
+            Text(location,Modifier.fillMaxWidth().testTag("meeting_location_${m.id}"),style=calendarLocationStyle(),maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 
@@ -65,11 +62,13 @@ object MeetingTimeline {
         return ((y.coerceIn(0f,height)/height*96).toInt().coerceIn(0,95))*15
     }
     /** Allocate lanes using readable display bounds; default bounds preserve exact event durations. */
-    fun place(meetings: List<Meeting>,minimumMinutes: Int=0): List<MeetingPlacement> {
-        require(minimumMinutes in 0..1440)
-        fun start(m: Meeting)=minOf(m.start!!,1440-minimumMinutes)
-        fun end(m: Meeting)=maxOf(m.end!!,start(m)+minimumMinutes)
-        val ordered=meetings.filter{it.start!=null && it.end!=null && it.end>it.start}.sortedWith(MeetingSchedule.order)
+    fun place(meetings: List<Meeting>,minimumMinutes: Int=0,locationMinimumMinutes: Int=minimumMinutes): List<MeetingPlacement> {
+        require(minimumMinutes in 0..1440 && locationMinimumMinutes in minimumMinutes..1440)
+        fun minimum(m: Meeting)=if(m.location.isNotBlank()) locationMinimumMinutes else minimumMinutes
+        fun start(m: Meeting)=minOf(m.start!!,1440-minimum(m))
+        fun end(m: Meeting)=maxOf(m.end!!,start(m)+minimum(m))
+        val ordered=meetings.filter{it.start!=null && it.end!=null && it.end>it.start}
+            .sortedWith(compareBy<Meeting>(::start).then(MeetingSchedule.order))
         val result=mutableListOf<MeetingPlacement>();var cluster=mutableListOf<Meeting>();var until=-1
         fun flush() {
             val ends=mutableListOf<Int>();val assigned=cluster.map {meeting->
@@ -110,13 +109,15 @@ object MeetingTimeline {
         if(next!=latestDay) onPage(next)
     }
     val density=LocalDensity.current
-    val lineHeight=calendarTitleHeight(weekly)
+    val lineHeight=calendarLineHeight(calendarTitleStyle(weekly))
+    val locationLine=if(weekly) 0.dp else calendarLineHeight(calendarLocationStyle())
     val minimumHeight=lineHeight+6.dp
     val anchorDay=if(weekly) MeetingTimeline.weekStart(selectedDay) else selectedDay
     val shortest=remember(byDay,anchorDay,step){(0 until step).flatMap{byDay[anchorDay+it].orEmpty()}.mapNotNull{m->if(m.start!=null && m.end!=null && m.end>m.start) m.end-m.start else null}.minOrNull()}
     // Expand only when a short event or enlarged text needs it. Keep actual clock positions proportional.
     val hourHeight=maxOf(if(weekly) 48.dp else 56.dp,if(shortest==null) 0.dp else minimumHeight*(60f/shortest.coerceAtLeast(15)))
     val minimumMinutes=kotlin.math.ceil(minimumHeight.value/hourHeight.value*60).toInt()
+    val locationMinimumMinutes=kotlin.math.ceil((minimumHeight+locationLine).value/hourHeight.value*60).toInt()
     val gutter=with(LocalDensity.current){38.sp.toDp()}.coerceIn(38.dp,72.dp)
     val dayBadge=with(LocalDensity.current){32.sp.toDp()}.coerceIn(32.dp,44.dp)
     val options=rememberUserOptions()
@@ -149,8 +150,10 @@ object MeetingTimeline {
                         repeat(24) {hour->Text("${hour.fa().padStart(2,'۰')}:۰۰",Modifier.fillMaxWidth().offset(y=hourHeight*hour).padding(end=4.dp),fontSize=11.sp,lineHeight=16.sp,maxLines=1,textAlign=TextAlign.End,color=MaterialTheme.colorScheme.onSurfaceVariant)}
                     }
                     days.forEach {day->
-                        val meetings=remember(byDay,day,minimumMinutes){MeetingTimeline.place(byDay[day].orEmpty(),minimumMinutes)}
-                        DayTimeColumn(day,meetings,weekly,hourHeight,open,Modifier.weight(1f),create?.takeIf{day in WidgetDays.min..WidgetDays.max},pickTime)
+                        val meetings=remember(byDay,day,minimumMinutes,locationMinimumMinutes) {
+                            MeetingTimeline.place(byDay[day].orEmpty(),minimumMinutes,locationMinimumMinutes)
+                        }
+                        DayTimeColumn(day,meetings,weekly,hourHeight,lineHeight,locationLine,open,Modifier.weight(1f),create?.takeIf{day in WidgetDays.min..WidgetDays.max},pickTime)
                     }
                 }
             }
@@ -182,9 +185,8 @@ object MeetingTimeline {
     show?.let {day->AlertDialog(onDismissRequest={show=null},title={Text(Solar.label(LocalDate.ofEpochDay(day)))},text={Column {meetings.filter{it.date==day}.forEach{m->TextButton(onClick={show=null;open(m.id)}){Text(m.calendarTitle)}}}},confirmButton={TextButton(onClick={show=null}){Text("بستن")}})}
 }
 
-@Composable private fun DayTimeColumn(day: Long,meetings: List<MeetingPlacement>,weekly: Boolean,hourHeight: androidx.compose.ui.unit.Dp,open: (Long)->Unit,modifier: Modifier,create: ((Long,Int)->Unit)?,pickTime: ((Long)->Unit)?) {
+@Composable private fun DayTimeColumn(day: Long,meetings: List<MeetingPlacement>,weekly: Boolean,hourHeight: androidx.compose.ui.unit.Dp,titleLine: androidx.compose.ui.unit.Dp,locationLine: androidx.compose.ui.unit.Dp,open: (Long)->Unit,modifier: Modifier,create: ((Long,Int)->Unit)?,pickTime: ((Long)->Unit)?) {
     val scheme=MaterialTheme.colorScheme
-    val titleLine=calendarTitleHeight(weekly)
     val titleStyle=calendarTitleStyle(weekly)
     val expanded=rememberUserOptions().cards=="full"
     var now by remember {mutableStateOf(LocalDateTime.now())}
@@ -215,10 +217,11 @@ object MeetingTimeline {
             val description=listOf(m.calendarTitle,Solar.label(LocalDate.ofEpochDay(day)),m.clockLabel(),m.location.trim().takeUnless{weekly}.orEmpty()).filter{it.isNotEmpty()}.joinToString("، ")
             Surface(onClick={open(m.id)},shape=RoundedCornerShape(if(weekly) 5.dp else 10.dp),color=color,contentColor=ink,
                 modifier=Modifier.offset(x=column*placement.lane,y=hourHeight*(start/60f)).width(column).height(height).padding(1.dp).testTag("meeting_card_${m.id}").semantics{contentDescription=description}) {
-                val line=titleLine
-                val compact=height<line*2+16.dp
+                val locationHeight=if(m.location.isNotBlank()) locationLine else 0.dp
+                val titleSpace=height-locationHeight
+                val compact=titleSpace<titleLine*2+16.dp
                 Column(Modifier.fillMaxSize().padding(horizontal=if(weekly) 3.dp else 8.dp,vertical=if(compact) 1.dp else 6.dp),verticalArrangement=if(compact) Arrangement.Center else Arrangement.Top) {
-                    val titleLines=if(compact) 1 else ((height.value-14)/line.value).toInt().coerceIn(1,if(weekly) 6 else 3)
+                    val titleLines=if(compact) 1 else ((titleSpace.value-14)/titleLine.value).toInt().coerceIn(1,if(weekly) 6 else 3)
                     CalendarMeetingHeadline(m,titleStyle,titleLines,showLocation=!weekly)
                     if(expanded && height>160.dp) {
                         if(weekly && m.location.isNotBlank()) Text(m.location,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -247,7 +250,9 @@ object MeetingTimeline {
             items(group.meetings,key={it.id}) {m->OutlinedCard(onClick={show=null;open(m.id)},modifier=Modifier.fillMaxWidth().testTag("dense_meeting_${m.id}")) {
                 Column(Modifier.padding(12.dp)) {
                     Text(m.calendarTitle,style=MaterialTheme.typography.titleSmall,color=if(m.cancelled) scheme.error else LocalContentColor.current)
-                    val detail=listOf(m.clockLabel(),m.location.trim()).filter{it.isNotEmpty()}.joinToString(" · ")
+                    if(!weekly && m.location.isNotBlank())
+                        Text(m.location.trim(),style=calendarLocationStyle(),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    val detail=if(weekly && m.location.isNotBlank()) "${m.clockLabel()} · ${m.location.trim()}" else m.clockLabel()
                     Text(detail,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
             }}

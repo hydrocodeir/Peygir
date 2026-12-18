@@ -356,14 +356,20 @@ export function conflicts(p, meetings, exclude = null) {
       ),
   );
 }
-export function placements(records) {
+export function placements(records, minimumMinutes = () => 0) {
   const sorted = records
     .filter((r) => r.payload.start !== null && r.payload.end > r.payload.start)
+    .map((record) => {
+      const minimum = minimumMinutes(record);
+      const start = Math.min(record.payload.start, 1440 - minimum);
+      return { record, start, end: Math.max(record.payload.end, start + minimum) };
+    })
     .sort(
       (a, b) =>
-        a.payload.start - b.payload.start ||
-        a.payload.end - b.payload.end ||
-        a.id.localeCompare(b.id),
+        a.start - b.start ||
+        a.record.payload.start - b.record.payload.start ||
+        a.record.payload.end - b.record.payload.end ||
+        a.record.id.localeCompare(b.record.id),
     );
   const result = [];
   let group = [],
@@ -371,24 +377,24 @@ export function placements(records) {
   function flush() {
     const ends = [],
       rows = group.map((r) => {
-        let lane = ends.findIndex((e) => e <= r.payload.start);
+        let lane = ends.findIndex((e) => e <= r.start);
         if (lane < 0) lane = ends.length;
-        ends[lane] = r.payload.end;
-        return { record: r, lane };
+        ends[lane] = r.end;
+        return { ...r, lane };
       });
     result.push(...rows.map((r) => ({ ...r, lanes: ends.length })));
     group = [];
   }
   for (const r of sorted) {
-    if (group.length && r.payload.start >= end) flush();
-    end = group.length ? Math.max(end, r.payload.end) : r.payload.end;
+    if (group.length && r.start >= end) flush();
+    end = group.length ? Math.max(end, r.end) : r.end;
     group.push(r);
   }
   if (group.length) flush();
   return result;
 }
-export function displayGroups(records, limit = 3) {
-  const positioned = placements(records),
+export function displayGroups(records, limit = 3, minimumMinutes) {
+  const positioned = placements(records, minimumMinutes),
     out = [];
   let group = [],
     end = -1;
@@ -396,17 +402,15 @@ export function displayGroups(records, limit = 3) {
     if (group.some((x) => x.lanes > limit))
       out.push({
         dense: group.map((x) => x.record),
-        start: group[0].record.payload.start,
+        start: group[0].start,
         end,
       });
     else out.push(...group);
     group = [];
   }
   for (const p of positioned) {
-    if (group.length && p.record.payload.start >= end) flush();
-    end = group.length
-      ? Math.max(end, p.record.payload.end)
-      : p.record.payload.end;
+    if (group.length && p.start >= end) flush();
+    end = group.length ? Math.max(end, p.end) : p.end;
     group.push(p);
   }
   if (group.length) flush();

@@ -771,28 +771,24 @@ main {
   opacity: 0.8;
 }
 .event-heading {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
+  display: block;
   width: 100%;
-  line-height: 1.35;
+  line-height: 1.25;
 }
 .event-heading strong,
 .event-location {
+  display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .event-heading strong {
-  flex: 3 1 0;
   line-height: inherit;
 }
 .event-location {
-  flex: 2 1 0;
-  padding-inline-start: 5px;
-  border-inline-start: 1px solid currentColor;
   font-size: 11px;
+  opacity: 0.85;
 }
 .event-compact {
   padding-block: 1px;
@@ -915,6 +911,11 @@ main {
 }
 .meeting-body:hover {
   background: transparent;
+}
+.meeting-card-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 .meeting-title {
   font-size: 15px;
@@ -1064,6 +1065,9 @@ main {
 }
 .meeting-location .icon-art {
   flex: none;
+}
+.meeting-location {
+  font-size: 11px;
 }
 .meeting-location span {
   overflow: hidden;
