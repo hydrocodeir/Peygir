@@ -1,0 +1,45 @@
+name: Inspect Peygir Android release checks
+on:
+  push:
+    tags: [diagnose-android-4.11.14]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50345079797
+          name: android-check-reports
+          path: ${{ runner.temp }}/android-check-reports
+      - name: Summarize failed checks
+        env:
+          CHECK_REPORTS: ${{ runner.temp }}/android-check-reports
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          def notice(message):
+              print("::notice::" + " ".join(message.split())[:350].replace("%", "%25"))
+
+          root = Path(os.environ["CHECK_REPORTS"])
+          for file in sorted(root.rglob("TEST-*.xml")):
+              for case in ET.parse(file).iter("testcase"):
+                  failure = case.find("failure")
+                  if failure is None:
+                      failure = case.find("error")
+                  if failure is not None:
+                      trace = (failure.text or "").splitlines()
+                      source = next((line for line in trace if "at ir.peygir.app." in line), "")
+                      notice(f"{case.attrib.get('classname')}#{case.attrib.get('name')}: {failure.attrib.get('message', '')} {source}")
+          for file in root.rglob("lint-results-debug.xml"):
+              for issue in ET.parse(file).iter("issue"):
+                  if issue.attrib.get("severity") in {"Error", "Fatal"}:
+                      notice(f"Lint {issue.attrib.get('id')}: {issue.attrib.get('message')}")
+          PY
