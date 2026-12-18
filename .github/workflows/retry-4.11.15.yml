@@ -1,0 +1,181 @@
+name: Publish tested web package and retry Peygir Android 4.11.15
+on:
+  push:
+    tags: [deploy-and-retry-4.11.15]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: peygir-android-update
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  RELEASE_COMMIT: 349c852fc877223e1881875331249fc369ed1fda
+  GH_REPO: ${{ github.repository }}
+jobs:
+  build:
+    name: Test, build and sign APK
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - name: Validate version, notes and main history
+        id: release
+        env:
+          RELEASE_TAG: v4.11.15
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 -m unittest discover -s scripts/ci/tests -v
+          bash scripts/ci/tests/deploy_smoke.sh
+          python3 scripts/ci/android_release.py validate --tag "$RELEASE_TAG" --github-output "$GITHUB_OUTPUT"
+      - name: Summarize previous Android failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run view 50346892963 --job 155313738574 --log-failed > "$RUNNER_TEMP/peygir-previous-gradle.log" || true
+          python3 - "$RUNNER_TEMP/peygir-previous-gradle.log" <<'PY'
+          import re, sys
+          from pathlib import Path
+          lines = Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          relevant = [
+              re.sub(r".*?\d\d:\d\d:\d\d\.\d+Z\s+", "", line)
+              for line in lines
+              if re.search(r" FAILED|Could not|Exception|OutOfMemory|daemon disappeared|^e: |: error:|What went wrong|error running", line, re.I)
+          ]
+          for line in relevant[-12:]:
+              print("::notice::" + " ".join(line.split())[:300].replace("%", "%25"))
+          PY
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install Android SDK packages
+        run: |
+          android_sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager_path="$android_sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager_path" ]]; then
+            echo "Android SDK manager was not found at $sdkmanager_path" >&2
+            exit 1
+          fi
+          "$sdkmanager_path" --sdk_root="$android_sdk_root" 'platforms;android-35' 'build-tools;35.0.0'
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$android_sdk_root" "$android_sdk_root" >> "$GITHUB_ENV"
+      - name: Run Android checks and build unsigned release
+        id: android_checks
+        run: bash gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --no-daemon --max-workers=2 --console=plain 2>&1 | tee "$RUNNER_TEMP/peygir-gradle.log"
+      - name: Summarize Android check failure
+        if: failure() && steps.android_checks.outcome == 'failure'
+        run: |
+          python3 - "$RUNNER_TEMP/peygir-gradle.log" <<'PY'
+          import re, sys
+          from pathlib import Path
+          lines = Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          for line in [line for line in lines if re.search(r" FAILED|Could not|Exception|OutOfMemory|daemon disappeared|^e: |: error:|What went wrong|error running", line, re.I)][-18:]:
+              print("::notice::" + " ".join(line.split())[:300].replace("%", "%25"))
+          PY
+      - name: Save Android failure reports
+        if: failure() && steps.android_checks.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-check-reports
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.*
+            ${{ runner.temp }}/peygir-gradle.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Sign with the existing Peygir key and verify certificate
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 scripts/ci/android_release.py sign \
+            --unsigned app/build/outputs/apk/release/app-release-unsigned.apk \
+            --output "$RUNNER_TEMP/Peygir.apk" \
+            --tools "$ANDROID_HOME/build-tools/35.0.0"
+      - name: Prepare versioned APK and manifest
+        env:
+          RELEASE_NOTES: ${{ steps.release.outputs.notes }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          python3 scripts/publish_android_update.py \
+            --apk "$RUNNER_TEMP/Peygir.apk" \
+            --output "$RUNNER_TEMP/android-update" \
+            --aapt "$ANDROID_HOME/build-tools/35.0.0/aapt" \
+            --notes-file "$RELEASE_NOTES"
+          python3 scripts/ci/android_release.py package \
+            --directory "$RUNNER_TEMP/android-update" --version "$RELEASE_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-update
+          path: ${{ runner.temp }}/android-update/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: Publish verified APK on VPS
+    needs: [build, server_deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-update
+          path: ${{ runner.temp }}/android-update/
+      - name: Transfer, publish and verify public update
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/root/peygir/Peygir-VPS' }}
+          UPDATE_ORIGIN: ${{ vars.UPDATE_ORIGIN || 'https://peygir.hydrocode.ir' }}
+        run: bash scripts/ci/deploy_android_update.sh publish "$RUNNER_TEMP/android-update"
+
+  server_deploy:
+    name: Back up and upgrade web/API on VPS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50346892963
+          name: server-release
+          path: ${{ runner.temp }}/server-release/
+      - name: Confirm web package came from a successful check of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/actions/jobs/155313738053" --jq '[.run_id,.head_sha,.conclusion,.name] | join("|")')" = "50346892963|$RELEASE_COMMIT|success|Test and package web/API"
+      - name: Deploy tested server image using existing private settings
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/root/peygir/Peygir-VPS' }}
+          UPDATE_ORIGIN: ${{ vars.UPDATE_ORIGIN || 'https://peygir.hydrocode.ir' }}
+          SERVER_VERSION: 4.11.15
+        run: bash scripts/ci/deploy_server.sh publish "$RUNNER_TEMP/server-release/server.tar.gz" "$SERVER_VERSION" "$RELEASE_COMMIT"
