@@ -152,9 +152,8 @@ class MainActivity : ComponentActivity() {
     fun navigate(index: Int) {
         settingsOpen=false
         val target=pageOrder.indexOf(index)
-        scope.launch {
-            if(pager.currentPage!=target || pager.isScrollInProgress) pager.scrollToPage(target)
-        }
+        // Change pages during the next layout, after editor and selection state has been applied.
+        if(pager.currentPage!=target || pager.isScrollInProgress) pager.requestScrollToPage(target)
     }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     fun message(text: String) {scope.launch {snackbar.showSnackbar(text)}}
